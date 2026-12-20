@@ -808,21 +808,40 @@ function eventForm(events, old) {
     }),
     cur ? btn("그만두기", () => { editing = null; title.done(); render(); }, "btn ghost") : null));
 }
+// 요일별 루틴 표: 월~일 7칸, 끝난 루틴은 뺌. 누르면 다음번 그 요일의 고치기 창
+function routineTable(events) {
+  const t = today(), list = events.filter(e => e.weekly && (!e.until || e.until >= t)).sort((a, b) => (a.at || "").localeCompare(b.at || ""));
+  const column = d => {
+    const items = list.filter(e => daysOf(e).includes(d)).map(e => {
+      let k = e.day > t ? e.day : t;
+      while (dowOf(k) !== d) k = addDays(k, 1);
+      if (e.until && k > e.until) return null;
+      const names = e.people.length ? nameList(e.people) : "모두";
+      const item = btn("", () => eventSheet(onDay(events, k).find(x => x.id === e.id)), "item");
+      item.style.borderTopColor = dot(e);
+      item.setAttribute("aria-label", DOW[d] + " " + (hm(e.at) || "종일") + " " + e.title + " · " + names);
+      item.append(h("b", {}, e.title), h("small", {}, names));
+      return item;
+    });
+    return h("div", { class: "col" + (d === dowOf(t) ? " now" : "") }, h("strong", {}, DOW[d]), items);
+  };
+  return card("", head("🔁 요일별 루틴"), h("div", { class: "rt" }, [1, 2, 3, 4, 5, 6, 0].map(column)),
+    list.length ? null : h("div", { class: "muted" }, "아직 없어요. '매주 반복'으로 넣어 주세요."));
+}
+
 async function calendarView() {
   const events = await schedule();
   const old = draft?.kind === "event" ? draft : null; draft = null;
   const [y, m] = calMonth.split("-").map(Number);
   const move = n => { calMonth = key(new Date(y, m - 1 + n, 1)).slice(0, 7); calDay = calMonth === today().slice(0, 7) ? today() : calMonth + "-01"; render(); };
   const dayList = onDay(events, calDay);
-  const routines = events.filter(e => e.weekly && (!e.until || e.until >= today())).sort((a, b) => ((daysOf(a)[0] + 6) % 7 - (daysOf(b)[0] + 6) % 7) || (a.at || "").localeCompare(b.at || ""));
-  const nextOn = e => { for (let i = 0; i < 60; i++) { const k = addDays(today(), i); if (occurs(e, k)) return k; } return e.day; };
   const soon = members.filter(x => x.id !== me && x.birthday).map(x => { let k = today().slice(0, 4) + x.birthday.slice(4); if (k < today()) k = +k.slice(0, 4) + 1 + k.slice(4); return [k, x]; }).filter(([k]) => k <= addDays(today(), 30));
   return [h("h1", {}, "가족 캘린더"),
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
+    routineTable(events),
     card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요"), btn("＋ 이날 일정 추가", () => addEvent(calDay), "btn ghost")),
     card("", head(md(calDay) + " ✅ 꼭 할 일"), mustDay(events.musts, calDay, true)),
-    card("", head("우리 가족 루틴"), routines.length ? routines.map(e => eventRow({ ...e, on: nextOn(e) }, daysOf(e).map(d => DOW[d]).join("·"))) : h("div", { class: "muted" }, "아직 없어요. 아래에서 '매주 반복'으로 넣어 주세요.")),
     eventForm(events, old),
     soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + md(k) + " " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
     pushButton()];
