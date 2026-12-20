@@ -100,7 +100,8 @@ function loginView(joining) {
   $("#view").replaceChildren(h("h1", {}, "우리집 일기장"),
     card("", id, pw, joining ? [code, name, head("나는"), role, head("내 그림"), emoji, head("생일"), birth] : null, msg,
       btn(joining ? "가족으로 들어가기" : "들어가기", enter),
-      btn(joining ? "이미 계정이 있어요" : "처음이에요", () => loginView(!joining), "btn ghost")));
+      btn(joining ? "이미 계정이 있어요" : "처음이에요", () => loginView(!joining), "btn ghost"),
+      joining ? null : btn("비밀번호를 잊었어요", () => { msg.textContent = "엄마나 아빠에게 새 비밀번호를 받아 주세요. (엄마·아빠 앱의 '추억 → 설정'에서 정해 줄 수 있어요)"; }, "btn ghost")));
   $("nav").hidden = true;
 }
 
@@ -379,6 +380,8 @@ const todayQuestion = () => QUESTIONS[Math.floor(Date.parse(today()) / 864e5) % 
 async function homeView() {
   const t = today();
   const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([DB.list("events"), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
+  // update_2.sql 을 실행하기 전에는 표가 없으므로 비워 둔다
+  const changed = (await DB.list("pw_log", { member: me }).catch(() => [])).filter(r => Date.now() - Date.parse(r.at) < 7 * 864e5).sort((a, b) => b.at.localeCompare(a.at))[0];
   const photos = posts.filter(p => p.photo && arrived(p));
   const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
     photos.length ? h("div", { class: "strip" }, photos.slice(0, 6).map(p => h("figure", {}, photo("shared", p.photo), h("figcaption", {}, who(p.author).name))))
@@ -416,6 +419,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
+    changed ? card("wait", h("div", {}, "🔑 " + who(changed.by_member).name + "님이 " + when(changed.at) + "에 내 로그인 비밀번호를 새로 정했어요")) : null,
     installBar(), album, schedule, news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
@@ -581,7 +585,7 @@ async function memoryView() {
       body.done(); toast("봉투에 넣었어요 💌"); render();
     })),
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
-    card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(),
+    card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(), who(me).role === "parent" && others().length ? resetForm() : null,
       btn("기록 보관용 파일 받기", async () => {
         const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events"]) data[t] = await DB.list(t);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
@@ -598,6 +602,23 @@ function passwordForm() {
     if (p.value.length < 8) return toast("8자 이상이에요.");
     await DB.password(p.value); p.value = ""; toast("바꿨어요");
   }, "btn ghost")];
+}
+
+// 엄마·아빠가 다른 가족의 비밀번호를 새로 정해 준다 (권한 확인은 서버가 한다)
+function resetForm() {
+  const to = select(others().map(m => [m.id, m.emoji + " " + m.name]));
+  const p = h("input", { type: "text", placeholder: "새 비밀번호 (8자 이상)", autocomplete: "off", autocapitalize: "none" });
+  const b = h("button", { type: "button", class: "btn ghost" }, "새 비밀번호 정해 주기");
+  b.onclick = run(async () => {
+    if (p.value.length < 8) return toast("8자 이상이에요.");
+    if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = who(to.value).name + " 비밀번호 바꾸기, 한 번 더"; return; }
+    const r = await DB.rpc("reset_family_password", { p_member: to.value, p_new: p.value });
+    delete b.dataset.sure; b.textContent = "새 비밀번호 정해 주기";
+    if (r !== "ok") return toast(r === "length" ? "비밀번호가 너무 짧거나 길어요." : "바꿀 수 없어요.");
+    p.value = ""; toast("바꿨어요. 새 비밀번호를 알려 주세요.");
+  });
+  to.onchange = () => { delete b.dataset.sure; b.textContent = "새 비밀번호 정해 주기"; };
+  return [h("label", { class: "file" }, "가족 비밀번호 새로 정해 주기", to), p, b, h("p", { class: "muted" }, "바꾸면 그 가족에게 '누가 바꿨는지' 알림이 보여요.")];
 }
 
 const VIEWS = { album: albumView, question: questionView, weather: weatherView, home: homeView, cal: calendarView, diary: diaryView, family: familyView, memory: memoryView };
