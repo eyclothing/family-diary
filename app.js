@@ -80,13 +80,17 @@ function loginView(joining) {
 
 /* ───── 고르기 도구 ───── */
 // 여러 명 고르는 칩
-function picker(list, chosen = []) {
+function picker(list, chosen = [], allLabel) {
   const set = new Set(chosen);
-  const el = h("div", { class: "row" }, list.map(m => {
+  // 맨 앞의 '가족 모두'는 아무도 안 고른 상태와 같다
+  const all = allLabel ? h("button", { type: "button", class: "chip" + (set.size ? "" : " on") }, allLabel) : null;
+  const chips = list.map(m => {
     const c = h("button", { type: "button", class: "chip" + (set.has(m.id) ? " on" : "") }, m.emoji + " " + m.name);
-    c.onclick = () => { set.has(m.id) ? set.delete(m.id) : set.add(m.id); c.classList.toggle("on", set.has(m.id)); el.onpick?.(); };
+    c.onclick = () => { set.has(m.id) ? set.delete(m.id) : set.add(m.id); c.classList.toggle("on", set.has(m.id)); all?.classList.toggle("on", !set.size); el.onpick?.(); };
     return c;
-  }));
+  });
+  if (all) all.onclick = () => { set.clear(); chips.forEach(c => c.classList.remove("on")); all.classList.add("on"); el.onpick?.(); };
+  const el = h("div", { class: "row" }, all, chips, others().length ? null : h("span", { class: "muted" }, "가족이 가입하면 여기에 이름이 나와요"));
   el.get = () => [...set];
   return el;
 }
@@ -290,7 +294,7 @@ async function calendarView() {
   for (let i = 0; i < 7; i++) { const k = addDays(today(), i); for (const e of onDay(events, k)) week.push(eventRow(e, i === 0 ? "오늘" : i === 1 ? "내일" : "일월화수목금토"[new Date(k + "T00:00").getDay()])); }
   const title = h("input", { placeholder: "예: 첫째 영어 학원", maxlength: 60, value: old?.title || "" });
   const date = h("input", { type: "date", value: calDay, "aria-label": "날짜" }), time = h("input", { type: "time", "aria-label": "시간" });
-  const people = picker(members), weekly = h("input", { type: "checkbox", class: "check" });
+  const people = picker(members, [], "👨‍👩‍👧‍👦 가족 모두"), weekly = h("input", { type: "checkbox", class: "check" });
   const soon = members.filter(x => x.id !== me && x.birthday).map(x => { let k = today().slice(0, 4) + x.birthday.slice(4); if (k < today()) k = +k.slice(0, 4) + 1 + k.slice(4); return [k, x]; }).filter(([k]) => k <= addDays(today(), 30));
   return [h("h1", {}, "가족 캘린더"),
     h("div", { class: "row" }, members.map(x => h("span", { class: "chip", style: "color:" + color(x.id) }, "● " + x.name))),
@@ -298,7 +302,7 @@ async function calendarView() {
     card("", head(+calDay.slice(5, 7) + "월 " + +calDay.slice(8) + "일"), onDay(events, calDay).map(e => eventRow(e, "", e.id ? confirmBtn("지우기", async () => { await DB.del("events", { id: e.id }); render(); }) : null)), onDay(events, calDay).length ? null : h("div", { class: "muted" }, "일정이 없어요")),
     card("", head("이번 주 일정"), week.length ? week : h("div", { class: "muted" }, "이번 주는 비어 있어요")),
     soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + +k.slice(5, 7) + "월 " + +k.slice(8) + "일 " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
-    card("", head(old ? "소원을 일정으로" : "일정 넣기"), title, date, time, h("div", { class: "muted" }, "누구 일정? (안 고르면 모두)"), people, h("label", { class: "muted" }, weekly, " 매주 반복"),
+    card("", head(old ? "소원을 일정으로" : "일정 넣기"), title, date, time, h("div", { class: "muted" }, "누구 일정?"), people, h("label", { class: "muted" }, weekly, " 매주 반복"),
       btn("넣기", async () => {
         if (!title.value.trim() || !date.value) return toast("내용과 날짜를 적어 주세요.");
         await DB.add("events", { title: title.value.trim(), day: date.value, at: time.value || null, people: people.get(), weekly: weekly.checked });
@@ -456,6 +460,7 @@ let turn = 0;
 async function render() {
   const n = ++turn, shown = tab;
   try {
+    members = await DB.list("members"); // 새로 가입한 가족이 바로 보이게 매번 다시 읽는다
     const nodes = await VIEWS[shown]();
     if (n !== turn) return;
     const y = scrollY;
