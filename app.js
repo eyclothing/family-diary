@@ -76,6 +76,43 @@ function photo(bucket, path, unlockKey) {
   return img;
 }
 
+// 공유 사진은 원본과 작은 썸네일(_t) 두 장을 올린다
+const thumbPath = p => p.replace(/\.jpg$/, "_t.jpg");
+async function uploadShared(file) {
+  const path = me + "/" + crypto.randomUUID() + ".jpg", full = await shrink(file);
+  await DB.upload("shared", path, full);
+  try {
+    const img = await createImageBitmap(full), c = document.createElement("canvas"), side = Math.min(img.width, img.height);
+    c.width = c.height = 320;
+    c.getContext("2d").drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 320, 320);
+    await DB.upload("shared", thumbPath(path), await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error("썸네일")), "image/jpeg", .7)));
+  } catch (x) { console.warn(x); } // 썸네일이 없으면 원본을 보여 준다
+  return path;
+}
+const removeShared = async path => { await DB.remove("shared", thumbPath(path)).catch(() => {}); await DB.remove("shared", path); };
+function thumb(path) {
+  const img = h("img", { alt: "사진", class: "photo" });
+  (async () => {
+    const k = thumbPath(path);
+    if (!urls.has(k)) {
+      let b = await DB.download("shared", k).catch(() => null);
+      if (!b) b = await DB.download("shared", path);
+      urls.set(k, URL.createObjectURL(b));
+    }
+    img.src = urls.get(k);
+  })().catch(() => img.alt = "사진을 불러오지 못했어요");
+  return img;
+}
+// 사진 한 장 크게 보기
+function showPhoto(p) {
+  const box = h("div", { class: "viewer", role: "dialog" },
+    photo("shared", p.photo),
+    h("div", {}, h("b", {}, tag(p.author)), " · " + when(p.created_at), p.body !== "📷" ? h("p", {}, p.body) : null),
+    h("button", { type: "button", class: "btn", onclick: () => box.remove() }, "닫기"));
+  box.onclick = e => { if (e.target === box) box.remove(); };
+  document.body.append(box);
+}
+
 /* ───── 로그인 ───── */
 function loginView(joining) {
   const id = h("input", { placeholder: "아이디 (영어·숫자)", autocapitalize: "none", autocomplete: "username" });
@@ -207,9 +244,9 @@ function postForm(kind) {
       const m = mode.get(), people = m === "all" ? [] : who1.get();
       if (m !== "all" && !people.length) return toast("사람을 골라 주세요.");
       let path = null;
-      if (file?.files[0]) { path = me + "/" + crypto.randomUUID() + ".jpg"; await DB.upload("shared", path, await shrink(file.files[0])); }
+      if (file?.files[0]) path = await uploadShared(file.files[0]);
       try { await DB.add("posts", { kind, body: body.value.trim(), mode: m, people, photo: path }); }
-      catch (x) { if (path) await DB.remove("shared", path).catch(() => {}); throw x; }
+      catch (x) { if (path) await removeShared(path).catch(() => {}); throw x; }
       body.done();
       toast(kind === "hurt" ? "넣었어요. 내일 전해져요." : "올렸어요!");
       render();
@@ -266,7 +303,7 @@ function postCard(p, replies, hearts) {
       // 캘린더는 가족 모두가 보므로, 가족 모두에게 보인 소원만 옮길 수 있다
       p.kind === "wish" && p.mode === "all" ? btn("일정으로", () => { draft = { kind: "event", title: p.body.slice(0, 60) }; tab = "cal"; scrollTo(0, 0); render(); }, "chip") : null,
       mine && waiting ? btn("고치기", async () => { draft = { kind: "hurt", body: p.body, mode: p.mode, people: p.people }; await DB.del("posts", { id: p.id }); filter = "hurt"; toast("고쳐서 다시 넣어 주세요. 하루는 다시 세요."); scrollTo(0, 0); render(); }, "chip") : null,
-      mine ? confirmBtn("지우기", async () => { await DB.del("posts", { id: p.id }); if (p.photo) await DB.remove("shared", p.photo); render(); }) : null));
+      mine ? confirmBtn("지우기", async () => { await DB.del("posts", { id: p.id }); if (p.photo) await removeShared(p.photo); render(); }) : null));
 }
 
 /* ───── 용돈 요청 (기록만) ───── */
@@ -403,7 +440,7 @@ function tile(title, cls, isNew, open, ...kids) {
   const el = h("div", { class: "card tile " + cls, role: "button", tabindex: "0" },
     h("div", { class: "who" }, h("b", {}, title, isNew ? h("i", { class: "dot", "aria-label": "새 글" }) : null), h("span", {}, "더 보기 ›")), ...kids);
   el.onclick = open;
-  el.onkeydown = e => { if (e.key === "Enter") open(); };
+  el.onkeydown = e => { if (e.key === "Enter" && e.target === el) open(); };
   return el;
 }
 const newer = (rows, k, mine) => rows.some(r => r[mine] !== me && (r.visible_at || r.created_at) > seenAt(k));
@@ -414,8 +451,8 @@ async function homeView() {
   const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([DB.list("events"), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
   const photos = posts.filter(p => p.photo && arrived(p));
   const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
-    photos.length ? h("div", { class: "strip" }, photos.slice(0, 6).map(p => h("figure", {}, photo("shared", p.photo), h("figcaption", {}, who(p.author).name))))
-      : h("p", { class: "muted" }, "첫 가족 사진을 올려 보세요 ›"));
+    photos.length ? h("div", { class: "strip" }, photos.slice(0, 4).map(p => h("button", { type: "button", "aria-label": who(p.author).name + " 사진 크게 보기", onclick: e => { e.stopPropagation(); showPhoto(p); } }, thumb(p.photo), h("span", {}, who(p.author).name))))
+      : h("button", { type: "button", class: "btn", onclick: e => { e.stopPropagation(); go("album"); } }, "📷 첫 사진 올리기"));
 
   const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).map(e => eventRow(e, i ? "내일" : "오늘")));
   const schedule = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.length ? soon.slice(0, 2) : h("p", { class: "muted" }, "일정이 없어요"), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
@@ -465,10 +502,9 @@ async function albumView() {
     btn("올리기 (가족 모두에게)", async () => {
       if (!file.files[0]) return toast("사진을 골라 주세요.");
       toast("올리는 중이에요…");
-      const path = me + "/" + crypto.randomUUID() + ".jpg";
-      await DB.upload("shared", path, await shrink(file.files[0]));
+      const path = await uploadShared(file.files[0]);
       try { await DB.add("posts", { kind: "thanks", body: caption.value.trim() || "📷", mode: "all", people: [], photo: path }); }
-      catch (x) { await DB.remove("shared", path).catch(() => {}); throw x; }
+      catch (x) { await removeShared(path).catch(() => {}); throw x; }
       caption.done(); toast("올렸어요!"); render();
     }));
   const one = p => {
@@ -479,7 +515,7 @@ async function albumView() {
       replies.filter(r => r.post_id === p.id).map(r => h("div", { class: "reply" }, h("b", {}, who(r.author).name + " "), r.body)),
       h("form", { class: "row", onsubmit: run(async () => { if (!note.value.trim()) return; await DB.add("replies", { post_id: p.id, body: note.value.trim() }); note.done(); render(); }) }, note, h("button", { class: "chip" }, "댓글")),
       h("div", { class: "row" }, btn("❤️ " + hs.length, async () => { liked ? await DB.del("hearts", { post_id: p.id, member: me }) : await DB.add("hearts", { post_id: p.id }); render(); }, "chip" + (liked ? " on" : "")),
-        p.author === me ? confirmBtn("지우기", async () => { await DB.del("posts", { id: p.id }); await DB.remove("shared", p.photo); render(); }) : null));
+        p.author === me ? confirmBtn("지우기", async () => { await DB.del("posts", { id: p.id }); await removeShared(p.photo); render(); }) : null));
   };
   const groups = new Map();
   for (const p of photos) { const g = albumBy === "date" ? new Date(p.created_at).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" }) : tag(p.author); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(p); }

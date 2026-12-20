@@ -88,13 +88,34 @@ function demo() {
     return r;
   };
   const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"] };
-  // 예시 사진 (화면 확인용으로 그때그때 그린다)
-  [["u3","눈사람 만들었어!","⛄","#bcd6e8"],["u4","우리 가족 그림","🎨","#f6dfae"],["u2","오늘 저녁은 삼겹살","🍖","#d9b8a0"]].forEach(([author, body, icon, bg], i) => {
-    const c = document.createElement("canvas"); c.width = c.height = 400;
-    const g = c.getContext("2d"); g.fillStyle = bg; g.fillRect(0, 0, 400, 400); g.font = "170px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(icon, 200, 210);
-    const path = author + "/s" + i + ".jpg";
-    files["shared/" + path] = new Promise(ok => c.toBlob(ok, "image/jpeg"));
-    T.posts.push(post({ id: "ph" + i, author, kind: "thanks", body, photo: path }));
+  // 예시 사진: 사진처럼 보이도록 그때그때 그린다 (화면 확인용)
+  const draw = paint => {
+    const c = document.createElement("canvas"); c.width = c.height = 600;
+    const g = c.getContext("2d");
+    const fill = (color, f) => { g.fillStyle = color; g.beginPath(); f(); g.fill(); };
+    const circle = (x, y, r, color) => fill(color, () => g.arc(x, y, r, 0, 7));
+    const sky = (top, bottom) => { const s = g.createLinearGradient(0, 0, 0, 600); s.addColorStop(0, top); s.addColorStop(1, bottom); g.fillStyle = s; g.fillRect(0, 0, 600, 600); };
+    paint({ g, fill, circle, sky });
+    for (let i = 0; i < 9000; i++) { g.fillStyle = i % 2 ? "#ffffff14" : "#00000014"; g.fillRect((i * 137) % 600, (i * 71 + i / 600 * 13) % 600, 2, 2); }
+    return new Promise(ok => c.toBlob(ok, "image/jpeg", .85));
+  };
+  [["u3","눈사람 만들었어!", ({ g, fill, circle, sky }) => { sky("#6fa8dc", "#dbeaf7"); circle(470, 110, 55, "#fff3c4");
+      fill("#c5d6e6", () => { g.moveTo(0, 390); g.quadraticCurveTo(200, 250, 420, 370); g.quadraticCurveTo(520, 320, 600, 350); g.lineTo(600, 600); g.lineTo(0, 600); });
+      fill("#f4f8fb", () => { g.moveTo(0, 440); g.quadraticCurveTo(300, 370, 600, 460); g.lineTo(600, 600); g.lineTo(0, 600); });
+      circle(230, 430, 92, "#fff"); circle(230, 300, 64, "#fff"); circle(208, 288, 7, "#222"); circle(252, 288, 7, "#222"); fill("#e8802a", () => { g.moveTo(228, 305); g.lineTo(290, 318); g.lineTo(228, 322); }); g.fillStyle = "#c0392b"; g.fillRect(172, 345, 118, 22); }],
+   ["u4","놀이터에서", ({ g, fill, circle, sky }) => { sky("#8cc7f2", "#e9f6ff"); for (const [x, y, r] of [[130,120,40],[175,105,52],[225,125,38],[430,170,34],[470,160,42]]) circle(x, y, r, "#ffffffee");
+      g.fillStyle = "#79a84f"; g.fillRect(0, 420, 600, 180); g.fillStyle = "#7a5536"; g.fillRect(118, 300, 30, 150); for (const [x, y, r] of [[130,260,85],[80,300,55],[190,300,60]]) circle(x, y, r, "#4f8a3c");
+      circle(400, 360, 42, "#f1c7a3"); fill("#e2574c", () => g.roundRect(355, 400, 90, 120, 30)); fill("#3b2a20", () => g.arc(400, 345, 44, 3.14, 6.28)); circle(505, 480, 34, "#f2c230"); }],
+   ["u2","오늘 저녁은 삼겹살", ({ g, fill, circle, sky }) => { sky("#8a5a3b", "#5e3a26"); circle(300, 300, 235, "#2b2b2e"); circle(300, 300, 205, "#46464b");
+      for (let i = 0; i < 5; i++) { fill("#c9846a", () => g.roundRect(160, 165 + i * 58, 280, 40, 16)); fill("#f0d3b8", () => g.roundRect(175, 175 + i * 58, 250, 11, 6)); fill("#7b4128", () => g.roundRect(190, 195 + i * 58, 190, 6, 3)); }
+      circle(80, 90, 65, "#f3efe6"); circle(80, 90, 45, "#6fa04a"); circle(525, 505, 62, "#f3efe6"); circle(525, 505, 44, "#c4452f"); }],
+   ["u1","노을 바다", ({ g, fill, circle, sky }) => { sky("#3b4a86", "#f6a45c"); circle(300, 330, 80, "#ffe0a3"); g.fillStyle = "#2f4a6d"; g.fillRect(0, 350, 600, 250);
+      for (let i = 0; i < 14; i++) { g.fillStyle = "#ffd28a" + (i % 2 ? "99" : "66"); g.fillRect(300 - 90 + i * 4, 362 + i * 14, 180 - i * 8, 5); }
+      fill("#1f1c2b", () => { g.moveTo(0, 510); g.quadraticCurveTo(220, 450, 600, 560); g.lineTo(600, 600); g.lineTo(0, 600); }); circle(150, 430, 20, "#1f1c2b"); g.fillRect(136, 445, 28, 60); circle(195, 455, 15, "#1f1c2b"); g.fillRect(185, 466, 21, 40); }],
+  ].forEach(([author, body, paint], i) => {
+    const path = author + "/s" + i + ".jpg", at = new Date(Date.now() - (i + 1) * 36e5).toISOString();
+    files["shared/" + path] = files["shared/" + path.replace(".jpg", "_t.jpg")] = draw(paint);
+    T.posts.push(post({ id: "ph" + i, author, kind: "thanks", body, photo: path, created_at: at, visible_at: at }));
   });
   return {
     demo: true,
