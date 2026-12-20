@@ -314,7 +314,7 @@ async function calendarView() {
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)
 function pushButton() {
   if (DB.demo) return h("p", { class: "muted" }, "알림: 서버를 연결한 뒤 켤 수 있어요 (전날 저녁·당일 아침)");
-  if (!("PushManager" in window) || !("serviceWorker" in navigator)) return h("p", { class: "muted" }, "이 화면은 알림이 안 돼요. 아이폰은 '홈 화면에 추가'한 앱에서 켜 주세요. 홈 맨 위에 오늘·내일 일정이 보여요.");
+  if (!("PushManager" in window) || !("serviceWorker" in navigator)) return h("p", { class: "muted" }, "여기서는 알림을 켤 수 없어요. 아이폰은 사파리로 열고 '홈 화면에 추가'한 뒤 그 아이콘으로 들어오면 켤 수 있어요. 알림이 없어도 홈 맨 위에서 오늘·내일 일정을 볼 수 있어요.");
   return btn("이 기기에서 일정 알림 켜기", async () => {
     const pub = await DB.rpc("push_public_key");
     if (!pub) return toast("알림 서버가 아직 준비 전이에요.");
@@ -478,6 +478,12 @@ async function start() {
   members = await DB.list("members");
   if (!members.some(m => m.id === me)) return loginView(true);
   render();
+}
+// 카카오톡·인스타 안에서 열면 알림과 홈 화면 추가가 안 되므로 알려 준다
+const inApp = /KAKAOTALK|Instagram|FBAN|FBAV|Line\//i.exec(navigator.userAgent);
+if (inApp) {
+  const how = h("p", { hidden: true }, /KAKAOTALK/i.test(inApp[0]) ? "오른쪽 아래 ⋯ 를 누르고 '다른 브라우저로 열기'를 골라 주세요." : "오른쪽 위 ⋯ 를 누르고 '외부 브라우저에서 열기'를 골라 주세요.", h("br"), "처음 한 번은 아이디·비밀번호로 다시 들어가야 해요.");
+  document.body.prepend(h("button", { type: "button", class: "inapp", onclick: () => how.hidden = !how.hidden }, "사파리로 열어야 알림과 홈 화면 추가가 돼요 (누르면 방법)", how));
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; scrollTo(0, 0); render(); });
 try { applySize(localStorage.getItem("size") || 16); } catch {}
