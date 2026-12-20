@@ -333,12 +333,15 @@ async function homeView() {
   const setSky = async icon => { await DB.put("weather", { member: me, day: t, icon, note: note.value.trim() }); render(); };
   const grid = h("div", { class: "grid2" }, members.map(m => {
     const w = ws.find(x => x.member === m.id), got = rs.filter(r => r.to_member === m.id);
-    return h("div", { class: "wx" }, h("div", { class: "i" }, w?.icon || "❔"), h("b", {}, m.name),
-      h("span", {}, w ? (SKY.find(s => s[0] === w.icon)?.[1] || "") + (w.note ? " · " + w.note : "") : "아직 안 골랐어요"),
+    const card_ = h("div", { class: "wx" }, h("div", { class: "i" }, w?.icon || "❔"), h("b", {}, m.name),
+      h("span", {}, w ? (SKY.find(s => s[0] === w.icon)?.[1] || "") + (w.note ? " · " + w.note : "") : m.id === me ? "오늘 기분 날씨를 아직 안 골랐어요 · 아래에서 골라 주세요" : "오늘 기분 날씨를 아직 안 골랐어요"),
       got.map(r => h("small", {}, who(r.from_member).name + ": " + REACT[r.kind])),
       w && m.id !== me && GLOOMY.includes(w.icon) ? h("div", { class: "row center" }, Object.entries(REACT).map(([k, label]) =>
         got.some(r => r.from_member === me && r.kind === k) ? null :
         btn(label, async () => { await DB.add("reactions", { to_member: m.id, day: t, kind: k }); toast(m.name + "에게 보냈어요"); render(); }, "chip"))) : null);
+    // 내 칸을 누르면 아래 날씨 고르는 곳으로 내려간다
+    if (m.id === me) { card_.classList.add("tap"); card_.setAttribute("role", "button"); card_.tabIndex = 0; card_.onclick = card_.onkeydown = e => { if (e.type === "keydown" && e.key !== "Enter") return; document.getElementById("pick-sky").scrollIntoView({ behavior: "smooth", block: "center" }); }; }
+    return card_;
   }));
   const go = (label, text, f) => h("div", { class: "row" }, h("span", { class: "badge" }, label), btn(text, () => { tab = "family"; filter = f; scrollTo(0, 0); render(); }, "chip"));
   const asks = posts.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
@@ -351,8 +354,8 @@ async function homeView() {
   return [h("h1", {}, "오늘 우리집"),
     card("q", head("📌 오늘·내일 일정", soon.length + "개"), soon.length ? soon : h("div", { class: "muted" }, "일정이 없어요")),
     grid,
-    card("", head("내 날씨 고르기"), h("div", { class: "row" }, SKY.map(([i, n]) => { const b = btn(i, () => setSky(i), "chip big" + (mine?.icon === i ? " on" : "")); b.setAttribute("aria-label", n); return b; })), note,
-      mine ? btn("한마디 저장", () => setSky(mine.icon), "btn ghost") : null),
+    h("div", { id: "pick-sky" }, card("", head("내 날씨 고르기"), h("div", { class: "skies" }, SKY.map(([i, n]) => { const b = btn(i, () => setSky(i), "chip big" + (mine?.icon === i ? " on" : "")); b.append(h("small", {}, n)); return b; })), note,
+      mine ? btn("한마디 저장", () => setSky(mine.icon), "btn ghost") : null)),
     todo.length ? card("", head("나를 기다리는 것"), todo) : null,
     card("q", head("오늘의 가족 질문", count + "명 답함"), h("div", { class: "body" }, q),
       answered ? ans.map(a => h("div", { class: "reply" }, h("b", {}, who(a.member).name + " "), a.body))
