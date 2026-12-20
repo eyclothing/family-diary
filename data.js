@@ -4,7 +4,8 @@ const C = window.CONFIG || {};
 const must = r => { if (r.error) throw r.error; return r.data; };
 
 function real() {
-  const sb = window.supabase.createClient(C.url, C.key);
+  // 로그아웃을 누르기 전까지는 다시 열어도 로그인 유지
+  const sb = window.supabase.createClient(C.url, C.key, { auth: { persistSession: true, autoRefreshToken: true, storage: localStorage } });
   const mail = id => id.trim().toLowerCase() + "@home.invalid";
   return {
     demo: false,

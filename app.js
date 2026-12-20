@@ -115,8 +115,8 @@ function showPhoto(p) {
 
 /* ───── 로그인 ───── */
 function loginView(joining) {
-  const id = h("input", { placeholder: "아이디 (영어·숫자)", autocapitalize: "none", autocomplete: "username" });
-  const pw = h("input", { type: "password", placeholder: "비밀번호 (8자 이상)", autocomplete: "current-password" });
+  const id = h("input", { name: "username", placeholder: "아이디 (영어·숫자)", autocapitalize: "none", autocomplete: "username" });
+  const pw = h("input", { name: "password", type: "password", placeholder: "비밀번호 (8자 이상)", autocomplete: joining ? "new-password" : "current-password" });
   const code = h("input", { placeholder: "우리집 가입코드" });
   const name = h("input", { placeholder: "집에서 부르는 이름", maxlength: 12 });
   const emoji = select(["🌷","🌳","🌱","🐣","🐻","🐰","🦊","🐼"].map(x => [x, x]));
@@ -139,8 +139,8 @@ function loginView(joining) {
     await start();
   };
   $("#view").replaceChildren(h("h1", {}, "우리집 일기장"),
-    card("", id, pw, joining ? [code, name, head("나는"), role, head("내 그림"), emoji, head("생일"), birth] : null, msg,
-      btn(joining ? "가족으로 들어가기" : "들어가기", enter),
+    h("form", { class: "card", onsubmit: run(enter) }, id, pw, joining ? [code, name, head("나는"), role, head("내 그림"), emoji, head("생일"), birth] : null, msg,
+      h("button", { class: "btn" }, joining ? "가족으로 들어가기" : "들어가기"),
       btn(joining ? "이미 계정이 있어요" : "처음이에요", () => loginView(!joining), "btn ghost"),
       joining ? null : btn("비밀번호를 잊었어요", () => recoverView(), "btn ghost")));
   $("nav").hidden = true;
@@ -158,19 +158,19 @@ function showKey(code, done) {
   scrollTo(0, 0);
 }
 function recoverView() {
-  const id = h("input", { placeholder: "내 아이디", autocapitalize: "none", autocomplete: "username" });
+  const id = h("input", { name: "username", placeholder: "내 아이디", autocapitalize: "none", autocomplete: "username" });
   const code = h("input", { placeholder: "로그인 복구 열쇠", autocapitalize: "characters", autocomplete: "off" });
-  const pw = h("input", { type: "password", placeholder: "새 비밀번호 (8자 이상)", autocomplete: "new-password" });
+  const pw = h("input", { name: "password", type: "password", placeholder: "새 비밀번호 (8자 이상)", autocomplete: "new-password" });
   const msg = h("p", { class: "muted" }, "복구 열쇠도 없으면 집 관리자에게 부탁해 주세요.");
-  $("#view").replaceChildren(h("h1", {}, "비밀번호 새로 만들기"), card("", id, code, pw, msg,
-    btn("바꾸기", async () => {
+  $("#view").replaceChildren(h("h1", {}, "비밀번호 새로 만들기"), h("form", { class: "card", onsubmit: run(async () => {
       if (!id.value.trim() || !code.value.trim() || pw.value.length < 8) return msg.textContent = "아이디, 복구 열쇠, 새 비밀번호(8자 이상)를 모두 적어 주세요.";
       let r;
       try { r = await DB.rpc("recover_password", { p_id: id.value, p_code: code.value, p_new: pw.value }); }
       catch { return msg.textContent = "아직 준비 전이거나 인터넷이 끊겼어요."; }
       if (r.startsWith("ok:")) { toast("비밀번호를 바꿨어요. 새 열쇠를 저장해 주세요."); return showKey(r.slice(3), () => loginView(false)); }
       msg.textContent = { wait: "여러 번 틀려서 한 시간 뒤에 다시 해 주세요.", length: "비밀번호가 너무 짧거나 길어요." }[r] || "아이디나 복구 열쇠가 맞지 않아요.";
-    }),
+    }) }, id, code, pw, msg,
+    h("button", { class: "btn" }, "바꾸기"),
     btn("돌아가기", () => loginView(false), "btn ghost")));
 }
 
@@ -729,7 +729,8 @@ function installBar() {
       if (installEvent) { const e = installEvent; installEvent = null; await e.prompt(); await e.userChoice; return render(); }
       installGuide();
     }, "btn"),
-    btn("다음에", () => { try { localStorage.setItem("install-later", Date.now() + 7 * 864e5); } catch {} bar.remove(); }, "chip"));
+    btn("다음에", () => { try { localStorage.setItem("install-later", Date.now() + 7 * 864e5); } catch {} bar.remove(); }, "chip"),
+    h("p", { class: "muted" }, "추가하면 로그인이 계속 유지돼요" + (isIOS ? " (추가한 아이콘에서 처음 한 번만 다시 로그인)" : "")));
   return bar;
 }
 // 아이폰은 웹 화면이 직접 추가할 수 없어서 순서를 그림으로 보여 준다
