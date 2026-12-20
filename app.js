@@ -901,9 +901,16 @@ async function homeView() {
   const note = (text) => { const c = card("wait", h("div", {}, text)); c.onclick = () => go("memory"); c.setAttribute("role", "button"); c.tabIndex = 0; return c; };
   const letters = [opened.length ? note("💌 편지가 열렸어요! 눌러서 읽기") : null, (Array.isArray(pending) ? pending : []).slice(0, 2).map(l => note("💌 " + md(l.open_day) + "에 열리는 편지가 있어요 🔒"))];
 
-  // 오늘·내일 일정 (오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌). 달력은 캘린더 화면에서
-  const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).filter(e => i || !e.errand).map(e => eventRow(e, i ? "내일" : "오늘")));
-  const plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.length ? soon.slice(0, 2) : h("p", { class: "muted" }, "일정이 없어요"), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+  // 오늘·내일 일정: 루틴은 캘린더의 주간 표에서만. 오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌
+  const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).filter(e => !e.weekly && (i || !e.errand)).map(e => eventRow(e, i ? "내일" : "오늘")));
+  let plan;
+  if (soon.length) plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.slice(0, 2), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+  else {
+    plan = h("div", { class: "card mini" }, h("span", { class: "muted" }, "📅 오늘·내일 일정 없음"), h("span", { class: "muted" }, "›"));
+    plan.setAttribute("role", "button"); plan.tabIndex = 0;
+    plan.onclick = () => go("cal");
+    plan.onkeydown = e => { if (e.key === "Enter") go("cal"); };
+  }
 
   const talk = posts.filter(p => TALK.includes(p.kind) && arrived(p));
   const asks = talk.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
