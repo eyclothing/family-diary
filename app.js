@@ -808,12 +808,12 @@ function eventForm(events, old) {
     }),
     cur ? btn("그만두기", () => { editing = null; title.done(); render(); }, "btn ghost") : null));
 }
-// 이번 주 일정·루틴 표: 월~금 5칸 + 주말 한 줄. 주말에는 표가 다음 주, 주말 줄은 이번 주말
+// 이번 주 일정·루틴 표: 월~금 5칸 + 같은 주 토·일 한 줄. 주말에 열면 다음 주를 보여 줌
 function weekTable(events) {
   const t = today(), off = dowOf(t) === 0 || dowOf(t) === 6, thisMon = addDays(t, -((dowOf(t) + 6) % 7));
   const mon = off ? addDays(thisMon, 7) : thisMon;
   const days = [0, 1, 2, 3, 4].map(i => addDays(mon, i));
-  const weekend = [5, 6].map(i => addDays(off ? thisMon : mon, i)).filter(k => !off || k >= t);
+  const weekend = [5, 6].map(i => addDays(mon, i));
   const short = k => +k.slice(5, 7) + "/" + +k.slice(8);
   const list = k => onDay(events, k).filter(e => !e.errand);
   const item = (e, k, inline) => {
@@ -828,7 +828,7 @@ function weekTable(events) {
   const ends = weekend.flatMap(k => list(k).map(e => item(e, k, true)));
   return card("", head("📅 이번 주 일정·루틴", short(days[0]) + "~" + short(days[4])),
     h("div", { class: "rt" }, days.map(k => h("div", { class: "col" + (k === t ? " now" : "") }, h("strong", {}, DOW[dowOf(k)], h("small", {}, String(+k.slice(8)))), list(k).map(e => item(e, k))))),
-    h("div", { class: "rtend" + (off ? " now" : "") }, h("strong", {}, "주말 " + weekend.map(short).join("·")), ends.length ? ends : h("span", { class: "muted" }, "일정이 없어요")));
+    h("div", { class: "rtend" }, h("strong", {}, "주말 " + weekend.map(short).join("·")), ends.length ? ends : h("span", { class: "muted" }, "일정이 없어요")));
 }
 
 async function calendarView() {
@@ -901,10 +901,12 @@ async function homeView() {
   const note = (text) => { const c = card("wait", h("div", {}, text)); c.onclick = () => go("memory"); c.setAttribute("role", "button"); c.tabIndex = 0; return c; };
   const letters = [opened.length ? note("💌 편지가 열렸어요! 눌러서 읽기") : null, (Array.isArray(pending) ? pending : []).slice(0, 2).map(l => note("💌 " + md(l.open_day) + "에 열리는 편지가 있어요 🔒"))];
 
-  // 오늘·내일 일정: 루틴은 캘린더의 주간 표에서만. 오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌
+  // 오늘·내일 일정 + 오늘 루틴 한 줄(내일 루틴·그날만 쉬는 루틴은 뺌). 오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌
   const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).filter(e => !e.weekly && (i || !e.errand)).map(e => eventRow(e, i ? "내일" : "오늘")));
+  const daily = going(onDay(events, t)).filter(e => e.weekly).map(e => (e.at ? hm(e.at) + " " : "") + e.title);
+  const routine = daily.length ? h("p", { class: "muted routine" }, "오늘 루틴 " + daily.join(" · ")) : null;
   let plan;
-  if (soon.length) plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.slice(0, 2), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+  if (soon.length || routine) plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.slice(0, 2), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null, routine);
   else {
     plan = h("div", { class: "card mini" }, h("span", { class: "muted" }, "📅 오늘·내일 일정 없음"), h("span", { class: "muted" }, "›"));
     plan.setAttribute("role", "button"); plan.tabIndex = 0;
