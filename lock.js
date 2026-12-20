@@ -6,7 +6,9 @@ const b64 = u => { let s = ""; for (let i = 0; i < u.length; i += 0x8000) s += S
 const un = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 const rand = n => crypto.getRandomValues(new Uint8Array(n));
 const ABC = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-const newRecovery = () => Array.from(rand(20), (n, i) => ABC[n % ABC.length] + (i % 4 === 3 && i < 19 ? "-" : "")).join("");
+// 글자가 고르게 나오도록 범위를 벗어난 값은 버리고 다시 뽑는다
+const pick = () => { const max = 256 - 256 % ABC.length; let n; do n = rand(1)[0]; while (n >= max); return ABC[n % ABC.length]; };
+const newRecovery = () => Array.from({ length: 24 }, (_, i) => pick() + (i % 4 === 3 && i < 23 ? "-" : "")).join("");
 const clean = k => k.toUpperCase().replace(/[^A-Z0-9]/g, "");
 
 async function derive(secret, salt) {

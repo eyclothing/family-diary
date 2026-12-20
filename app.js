@@ -28,6 +28,20 @@ const card = (cls, ...kids) => h("div", { class: "card " + cls }, ...kids);
 const head = (a, b) => h("div", { class: "who" }, h("b", {}, a), h("span", {}, b || ""));
 const select = (opts, value) => { const s = h("select", {}, opts.map(([v, t]) => h("option", { value: v }, t))); if (value != null) s.value = value; return s; };
 
+// 쓰다 만 글은 다른 곳을 눌러 화면이 다시 그려져도 남겨 둔다
+const unsaved = new Map();
+function kept(el, key) {
+  if (unsaved.has(key)) el.value = unsaved.get(key);
+  el.addEventListener("input", () => unsaved.set(key, el.value));
+  el.done = () => unsaved.delete(key);
+  return el;
+}
+const go = (t, f) => { tab = t; if (f) filter = f; scrollTo(0, 0); render(); };
+const UA = navigator.userAgent;
+const isIOS = /iPhone|iPad|iPod/i.test(UA) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isAndroid = /Android/i.test(UA);
+const installed = () => navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+
 let me = null, members = [], tab = "home", draft = null, filter = "all", diaryKey = null, month = today().slice(0, 7), day = today(), pendingKey = null;
 const who = id => members.find(m => m.id === id) || { name: "가족", emoji: "👤" };
 const tag = id => who(id).emoji + " " + who(id).name;
@@ -35,11 +49,22 @@ const others = () => members.filter(m => m.id !== me);
 const when = iso => { const d = new Date(iso); return (d.getMonth() + 1) + "월 " + d.getDate() + "일 " + d.getHours() + "시"; };
 
 async function shrink(file) {
-  const img = await createImageBitmap(file, { imageOrientation: "from-image" });
-  const r = Math.min(1, 1400 / Math.max(img.width, img.height)), c = document.createElement("canvas");
-  c.width = Math.round(img.width * r); c.height = Math.round(img.height * r);
-  c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-  return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error("사진")), "image/jpeg", .82));
+  let img;
+  try { img = await createImageBitmap(file, { imageOrientation: "from-image" }); }
+  catch {
+    img = new Image(); img.src = URL.createObjectURL(file);
+    try { await img.decode(); } catch (x) { toast("이 사진 형식은 열 수 없어요. 다른 사진을 골라 주세요."); throw x; }
+    finally { URL.revokeObjectURL(img.src); }
+  }
+  let blob;
+  for (const [side, q] of [[1600, .8], [1600, .65], [1280, .65], [1024, .6]]) {
+    const r = Math.min(1, side / Math.max(img.width, img.height)), c = document.createElement("canvas");
+    c.width = Math.round(img.width * r); c.height = Math.round(img.height * r);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    blob = await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error("사진")), "image/jpeg", q));
+    if (blob.size <= 350000) break;
+  }
+  return blob;
 }
 const urls = new Map();
 function photo(bucket, path, unlockKey) {
@@ -63,11 +88,12 @@ function loginView(joining) {
   const role = select([["child","자녀"],["parent","엄마·아빠"]]);
   const enter = async () => {
     if (!/^[a-z0-9._-]{2,20}$/i.test(id.value.trim()) || pw.value.length < 8) return msg.textContent = "아이디는 영어·숫자 2자 이상, 비밀번호는 8자 이상이에요.";
+    if (joining && !name.value.trim()) return msg.textContent = "집에서 부르는 이름을 적어 주세요.";
     try { joining ? await DB.signUp(id.value, pw.value) : await DB.signIn(id.value, pw.value); }
     catch { return msg.textContent = "아이디나 비밀번호를 확인해 주세요."; }
     if (joining) {
       const r = await DB.rpc("join_family", { p_code: code.value.trim(), p_name: name.value.trim(), p_emoji: emoji.value, p_birthday: birth.value || null, p_role: role.value });
-      if (r !== "ok") return msg.textContent = r === "wait" ? "여러 번 틀려서 한 시간 뒤에 다시 해 주세요." : "가입코드를 확인해 주세요.";
+      if (r !== "ok") return msg.textContent = { wait: "여러 번 틀려서 한 시간 뒤에 다시 해 주세요.", name: "같은 이름의 가족이 이미 있어요. 다른 이름을 적어 주세요.", login: "로그인이 안 됐어요. 엄마·아빠에게 알려 주세요." }[r] || "가입코드를 확인해 주세요.";
     }
     await start();
   };
@@ -116,6 +142,7 @@ async function familyView() {
   if (filter === "money") return [...top, ...(await moneyView())];
   if (filter === "coupon") return [...top, ...(await couponView())];
   const [posts, replies, hearts] = await Promise.all([DB.list("posts"), DB.list("replies"), DB.list("hearts")]);
+  markSeen("news");
   const kind = ["wish","hurt","question","thanks"].includes(filter) ? filter : "thanks";
   const form = kind === "question" ? questionForm() : postForm(kind);
   const list = posts.filter(p => ["wish","hurt","thanks","question"].includes(p.kind) && (filter === "all" || p.kind === filter)).map(p => postCard(p, replies, hearts));
@@ -126,7 +153,9 @@ async function familyView() {
 
 function postForm(kind) {
   const old = draft?.kind === kind ? draft : null; draft = null;
-  const body = h("textarea", { placeholder: "적어 보세요 (이모지만도 좋아요 😊)", maxlength: 4000, class: "short", value: old?.body || "" });
+  const body = h("textarea", { placeholder: "적어 보세요 (이모지만도 좋아요 😊)", maxlength: 4000, class: "short" });
+  if (old) unsaved.set("body:" + kind, old.body);
+  kept(body, "body:" + kind);
   const who1 = picker(others(), old?.people);
   const hint = h("div", { class: "muted" });
   const sync = () => {
@@ -138,27 +167,29 @@ function postForm(kind) {
   who1.onpick = sync; sync();
   const file = kind === "thanks" ? h("input", { type: "file", accept: "image/*", "aria-label": "사진" }) : null;
   const help = kind === "hurt" ? h("div", { class: "help" }, "부드럽게 쓰기 도움", h("div", { class: "row" },
-    ["~할 때 조금 속상했어", "내 마음은 ~였어", "다음엔 ~해 주면 좋겠어"].map(t => btn(t, () => { body.value += (body.value ? " " : "") + t; body.focus(); }, "chip")))) : null;
-  return card("", head("새 글 · " + KINDS[kind], kind === "hurt" ? "하루 뒤 전해져요" : ""), body, help, h("div", { class: "muted" }, "누가 볼 수 있게 할까요?"), mode, who1, hint, file,
-    btn(kind === "hurt" ? "숙성함에 넣기" : "올리기", async () => {
+    ["~할 때 조금 속상했어", "내 마음은 ~였어", "다음엔 ~해 주면 좋겠어"].map(t => btn(t, () => { body.value += (body.value ? " " : "") + t; body.dispatchEvent(new Event("input")); body.focus(); }, "chip")))) : null;
+  return card("", head("새 글 · " + KINDS[kind], kind === "hurt" ? "하루 뒤 전해져요" : ""), body, help, h("div", { class: "muted" }, "누가 볼 수 있게 할까요?"), mode, who1, hint, file ? h("label", { class: "file" }, "📷 사진 넣기 (안 해도 돼요)", file) : null,
+    btn(kind === "hurt" ? "내일 전해지게 넣기" : "올리기", async () => {
       if (!body.value.trim()) return toast("내용을 적어 주세요.");
       const m = mode.get(), people = m === "all" ? [] : who1.get();
       if (m !== "all" && !people.length) return toast("사람을 골라 주세요.");
       let path = null;
       if (file?.files[0]) { path = me + "/" + crypto.randomUUID() + ".jpg"; await DB.upload("shared", path, await shrink(file.files[0])); }
-      await DB.add("posts", { kind, body: body.value.trim(), mode: m, people, photo: path });
-      toast(kind === "hurt" ? "숙성함에 넣었어요. 내일 전해져요." : "올렸어요!");
+      try { await DB.add("posts", { kind, body: body.value.trim(), mode: m, people, photo: path }); }
+      catch (x) { if (path) await DB.remove("shared", path).catch(() => {}); throw x; }
+      body.done();
+      toast(kind === "hurt" ? "넣었어요. 내일 전해져요." : "올렸어요!");
       render();
     }));
 }
 
 function questionForm() {
-  const body = h("textarea", { placeholder: "궁금한 걸 물어보세요", maxlength: 4000, class: "short" });
+  const body = kept(h("textarea", { placeholder: "궁금한 걸 물어보세요", maxlength: 4000, class: "short" }), "ask");
   const ask = picker(others());
   const except = picker(others()); except.hidden = true;
   const scope = choice([["ask","답할 사람과 나만"],["all","가족 모두"],["except","이 사람 빼고"]], "ask", v => except.hidden = v !== "except");
   return card("", head("새 질문"), body,
-    h("div", { class: "row" }, h("span", { class: "muted" }, "질문 예시"), ["엄마는 어릴 때 꿈이 뭐였어?", "이번 주말 뭐 먹고 싶어?", "요즘 제일 재밌는 건?"].map(t => btn(t, () => { body.value = t; }, "chip"))),
+    h("div", { class: "row" }, h("span", { class: "muted" }, "질문 예시"), ["엄마는 어릴 때 꿈이 뭐였어?", "이번 주말 뭐 먹고 싶어?", "요즘 제일 재밌는 건?"].map(t => btn(t, () => { body.value = t; body.dispatchEvent(new Event("input")); }, "chip"))),
     h("div", { class: "muted" }, "누구에게 물을까요? (안 고르면 가족 모두)"), ask,
     h("div", { class: "muted" }, "누가 볼 수 있게 할까요?"), scope, except,
     btn("물어보기", async () => {
@@ -172,7 +203,7 @@ function questionForm() {
         if (people.some(i => askees.includes(i))) return toast("답할 사람은 뺄 수 없어요.");
       }
       await DB.add("posts", { kind: "question", body: body.value.trim(), mode, people, askees });
-      toast("물어봤어요!"); render();
+      body.done(); toast("물어봤어요!"); render();
     }));
 }
 
@@ -186,7 +217,7 @@ function postCard(p, replies, hearts) {
   const waiting = new Date(p.visible_at) > new Date(), mine = p.author === me, q = p.kind === "question";
   const hs = hearts.filter(x => x.post_id === p.id), liked = hs.some(x => x.member === me);
   const left = q ? waitingFor(p, replies) : [], forMe = left.includes(me);
-  const reply = h("input", { placeholder: q ? "답 쓰기" : "답글", maxlength: 1000 });
+  const reply = kept(h("input", { placeholder: q ? "답 쓰기" : "답글", maxlength: 1000 }), "reply:" + p.id);
   return card(waiting || forMe ? "wait" : "",
     head(tag(p.author) + " · " + KINDS[p.kind] + (q ? " → " + (p.askees.length ? nameList(p.askees) : "모두") : ""), waiting ? when(p.visible_at) + "에 전해져요" : when(p.created_at)),
     h("div", { class: "muted" }, "보이는 사람: " + scopeText(p)),
@@ -195,7 +226,7 @@ function postCard(p, replies, hearts) {
     p.done ? h("span", { class: "stamp" }, "이뤘다!") : null,
     replies.filter(r => r.post_id === p.id).map(r => h("div", { class: "reply" }, h("b", {}, who(r.author).name + " "), r.body)),
     left.length ? h("div", { class: "row" }, h("span", { class: "badge" }, forMe ? "내 답 기다리는 중" : nameList(left) + " 답 기다리는 중")) : null,
-    waiting ? null : h("form", { class: "row", onsubmit: run(async () => { if (!reply.value.trim()) return; await DB.add("replies", { post_id: p.id, body: reply.value.trim() }); render(); }) }, reply, h("button", { class: "chip" }, q ? "답하기" : "답글")),
+    waiting ? null : h("form", { class: "row", onsubmit: run(async () => { if (!reply.value.trim()) return; await DB.add("replies", { post_id: p.id, body: reply.value.trim() }); reply.done(); render(); }) }, reply, h("button", { class: "chip" }, q ? "답하기" : "답글")),
     h("div", { class: "row" },
       waiting ? null : btn("❤️ " + hs.length, async () => { liked ? await DB.del("hearts", { post_id: p.id, member: me }) : await DB.add("hearts", { post_id: p.id }); render(); }, "chip" + (liked ? " on" : "")),
       p.kind === "wish" && !p.done ? btn("이뤘다 도장", async () => { await DB.rpc("grant_wish", { p_id: p.id }); render(); }, "chip") : null,
@@ -209,19 +240,19 @@ function postCard(p, replies, hearts) {
 async function moneyView() {
   const rows = await DB.list("allowance");
   const parents = others().filter(m => m.role === "parent");
-  const amount = h("input", { type: "number", inputmode: "numeric", min: 1, step: 500, placeholder: "금액(원)" });
+  const amount = kept(h("input", { type: "number", inputmode: "numeric", min: 1, step: 500, placeholder: "금액(원)" }), "amount");
   const to = choice(parents.map(m => [m.id, m.emoji + " " + m.name]), parents[0]?.id);
-  const reason = h("input", { placeholder: "사유 (꼭 써야 보낼 수 있어요)", maxlength: 300 });
+  const reason = kept(h("input", { placeholder: "사유 (꼭 써야 보낼 수 있어요)", maxlength: 300 }), "reason");
   const open = h("input", { type: "checkbox", class: "check" });
   const form = who(me).role === "child" && parents.length ? card("", head("새 요청"), amount, to, reason,
-    h("div", { class: "row" }, ["친구 생일 선물", "준비물", "시험 잘 봐서"].map(t => btn(t, () => { reason.value = t; }, "chip"))),
+    h("div", { class: "row" }, ["친구 생일 선물", "준비물", "시험 잘 봐서"].map(t => btn(t, () => { reason.value = t; reason.dispatchEvent(new Event("input")); }, "chip"))),
     h("label", { class: "muted" }, open, " 가족 모두에게도 보이기 (기본: 나와 그 부모만)"),
     btn("요청 보내기", async () => {
       const n = Math.floor(Number(amount.value));
       if (!(n > 0 && n <= 10000000)) return toast("금액을 확인해 주세요.");
       if (!reason.value.trim()) return toast("사유를 써야 보낼 수 있어요.");
       await DB.add("allowance", { parent: to.get(), amount: n, reason: reason.value.trim(), open: open.checked });
-      toast("요청했어요"); render();
+      amount.done(); reason.done(); toast("요청했어요"); render();
     })) : null;
   const pending = rows.filter(r => r.status === "wait").map(r => {
     const note = h("input", { placeholder: "한마디 남기기", maxlength: 300 });
@@ -257,9 +288,9 @@ async function couponView() {
         : (c.to_member === me ? btn("지금 쓰기", async () => { await DB.rpc("use_coupon", { p_id: c.id }); render(); }) : h("span", { class: "muted" }, "아직 안 썼어요"))))];
 }
 // 한 번 더 눌러야 지워지는 버튼
-function confirmBtn(text, fn) {
+function confirmBtn(text, fn, sure = "한 번 더 누르면 지워요") {
   const b = h("button", { type: "button", class: "chip" }, text);
-  b.onclick = run(async () => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = "한 번 더 누르면 지워요"; return; } await fn(); });
+  b.onclick = run(async () => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = sure; return; } await fn(); });
   return b;
 }
 
@@ -292,21 +323,22 @@ async function calendarView() {
   }
   const week = [];
   for (let i = 0; i < 7; i++) { const k = addDays(today(), i); for (const e of onDay(events, k)) week.push(eventRow(e, i === 0 ? "오늘" : i === 1 ? "내일" : "일월화수목금토"[new Date(k + "T00:00").getDay()])); }
-  const title = h("input", { placeholder: "예: 첫째 영어 학원", maxlength: 60, value: old?.title || "" });
+  if (old) unsaved.set("ev", old.title);
+  const title = kept(h("input", { placeholder: "예: 첫째 영어 학원", maxlength: 60 }), "ev");
   const date = h("input", { type: "date", value: calDay, "aria-label": "날짜" }), time = h("input", { type: "time", "aria-label": "시간" });
   const people = picker(members, [], "👨‍👩‍👧‍👦 가족 모두"), weekly = h("input", { type: "checkbox", class: "check" });
   const soon = members.filter(x => x.id !== me && x.birthday).map(x => { let k = today().slice(0, 4) + x.birthday.slice(4); if (k < today()) k = +k.slice(0, 4) + 1 + k.slice(4); return [k, x]; }).filter(([k]) => k <= addDays(today(), 30));
   return [h("h1", {}, "가족 캘린더"),
-    h("div", { class: "row" }, members.map(x => h("span", { class: "chip", style: "color:" + color(x.id) }, "● " + x.name))),
+    h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), grid),
-    card("", head(+calDay.slice(5, 7) + "월 " + +calDay.slice(8) + "일"), onDay(events, calDay).map(e => eventRow(e, "", e.id ? confirmBtn("지우기", async () => { await DB.del("events", { id: e.id }); render(); }) : null)), onDay(events, calDay).length ? null : h("div", { class: "muted" }, "일정이 없어요")),
+    card("", head(+calDay.slice(5, 7) + "월 " + +calDay.slice(8) + "일"), onDay(events, calDay).map(e => eventRow(e, "", e.id && (e.author === me || who(me).role === "parent") ? confirmBtn("지우기", async () => { await DB.del("events", { id: e.id }); render(); }, e.weekly ? "매주 일정이 모두 지워져요. 한 번 더" : undefined) : null)), onDay(events, calDay).length ? null : h("div", { class: "muted" }, "일정이 없어요")),
     card("", head("이번 주 일정"), week.length ? week : h("div", { class: "muted" }, "이번 주는 비어 있어요")),
     soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + +k.slice(5, 7) + "월 " + +k.slice(8) + "일 " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
     card("", head(old ? "소원을 일정으로" : "일정 넣기"), title, date, time, h("div", { class: "muted" }, "누구 일정?"), people, h("label", { class: "muted" }, weekly, " 매주 반복"),
       btn("넣기", async () => {
         if (!title.value.trim() || !date.value) return toast("내용과 날짜를 적어 주세요.");
         await DB.add("events", { title: title.value.trim(), day: date.value, at: time.value || null, people: people.get(), weekly: weekly.checked });
-        calDay = date.value; calMonth = date.value.slice(0, 7); toast("넣었어요. 가족 모두에게 보여요."); render();
+        title.done(); calDay = date.value; calMonth = date.value.slice(0, 7); toast("넣었어요. 가족 모두에게 보여요."); render();
       })),
     pushButton()];
 }
@@ -314,7 +346,7 @@ async function calendarView() {
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)
 function pushButton() {
   if (DB.demo) return h("p", { class: "muted" }, "알림: 서버를 연결한 뒤 켤 수 있어요 (전날 저녁·당일 아침)");
-  if (!("PushManager" in window) || !("serviceWorker" in navigator)) return h("p", { class: "muted" }, "여기서는 알림을 켤 수 없어요. 아이폰은 사파리로 열고 '홈 화면에 추가'한 뒤 그 아이콘으로 들어오면 켤 수 있어요. 알림이 없어도 홈 맨 위에서 오늘·내일 일정을 볼 수 있어요.");
+  if (!("PushManager" in window) || !("serviceWorker" in navigator)) return h("p", { class: "muted" }, isIOS ? "여기서는 알림을 켤 수 없어요. 사파리로 열고 '홈 화면에 추가'한 뒤, 그 아이콘으로 들어와서 켜 주세요." : "여기서는 알림을 켤 수 없어요. 크롬이나 삼성 인터넷으로 열어서 켜 주세요.");
   return btn("이 기기에서 일정 알림 켜기", async () => {
     const pub = await DB.rpc("push_public_key");
     if (!pub) return toast("알림 서버가 아직 준비 전이에요.");
@@ -327,43 +359,137 @@ function pushButton() {
   }, "btn ghost");
 }
 
-/* ───── 홈 ───── */
+/* ───── 홈 (한눈에 보는 요약판) ───── */
+const TALK = ["thanks","wish","hurt","question"];
+const clip = (t, n) => t.length > n ? t.slice(0, n) + "…" : t;
+const seenAt = k => { try { return localStorage.getItem("seen:" + me + ":" + k) || ""; } catch { return ""; } };
+const markSeen = k => { try { localStorage.setItem("seen:" + me + ":" + k, new Date().toISOString()); } catch {} };
+const arrived = p => new Date(p.visible_at) <= new Date();
+// 요약 카드: 어디를 눌러도 전체 화면이 열린다
+function tile(title, cls, isNew, open, ...kids) {
+  const el = h("div", { class: "card tile " + cls, role: "button", tabindex: "0" },
+    h("div", { class: "who" }, h("b", {}, title, isNew ? h("i", { class: "dot", "aria-label": "새 글" }) : null), h("span", {}, "더 보기 ›")), ...kids);
+  el.onclick = open;
+  el.onkeydown = e => { if (e.key === "Enter") open(); };
+  return el;
+}
+const newer = (rows, k, mine) => rows.some(r => r[mine] !== me && (r.visible_at || r.created_at) > seenAt(k));
+const todayQuestion = () => QUESTIONS[Math.floor(Date.parse(today()) / 864e5) % QUESTIONS.length];
+
 async function homeView() {
   const t = today();
-  const [events, ws, rs, ans, count, posts, replies, money, coupons] = await Promise.all([DB.list("events"), DB.list("weather", { day: t }), DB.list("reactions", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
+  const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([DB.list("events"), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
+  const photos = posts.filter(p => p.photo && arrived(p));
+  const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
+    photos.length ? h("div", { class: "strip" }, photos.slice(0, 6).map(p => h("figure", {}, photo("shared", p.photo), h("figcaption", {}, who(p.author).name))))
+      : h("p", { class: "muted" }, "첫 가족 사진을 올려 보세요 ›"));
+
   const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).map(e => eventRow(e, i ? "내일" : "오늘")));
+  const schedule = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.length ? soon.slice(0, 2) : h("p", { class: "muted" }, "일정이 없어요"), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+
+  const talk = posts.filter(p => TALK.includes(p.kind) && arrived(p));
+  const asks = talk.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
+  const confirm = coupons.filter(c => c.from_member === me && c.used_at && !c.confirmed_at).length;
+  const news = tile("💌 새 소식", "", newer(talk, "news", "author") || newer(replies, "news", "author"), () => go("family", "all"),
+    talk.length ? talk.slice(0, 2).map(p => h("div", { class: "line" }, h("b", {}, tag(p.author)), h("span", {}, clip(p.body, 40)))) : h("p", { class: "muted" }, "아직 소식이 없어요"),
+    asks || confirm ? h("div", { class: "row" }, asks ? h("span", { class: "badge" }, "내 답 기다리는 질문 " + asks) : null,
+      confirm ? h("span", { class: "badge", role: "button", onclick: e => { e.stopPropagation(); go("family", "coupon"); } }, "🎟️ 쿠폰 확인 " + confirm) : null) : null);
+
+  const answered = ans.some(a => a.member === me);
+  const question = tile("❓ 오늘의 질문", "q half", !answered && count > 0, () => go("question"),
+    h("div", {}, todayQuestion()), h("p", { class: "muted" }, count + "명 답함 · " + (answered ? "답을 볼 수 있어요" : "답하면 열려요")));
+
+  const weather = tile("🌤️ 마음 날씨", "half", false, () => go("weather"),
+    h("div", { class: "faces" }, members.map(m => h("span", { class: m.id === me ? "mine" : "" }, h("b", {}, m.emoji, h("i", {}, ws.find(w => w.member === m.id)?.icon || (m.id === me ? "➕" : "·"))), m.name))),
+    ws.some(w => w.member === me) ? null : h("p", { class: "muted" }, "눌러서 내 날씨 고르기"));
+
+  const wait = money.filter(r => r.status === "wait" && (r.parent === me || r.child === me));
+  const allowance = tile("💸 용돈 요청", "half", wait.some(r => r.parent === me), () => go("family", "money"),
+    wait.length ? [h("div", {}, h("b", {}, who(wait[0].child).name + " " + won(wait[0].amount))), h("p", { class: "muted" }, clip(wait[0].reason, 18)), h("p", { class: "muted" }, wait[0].parent === me ? "눌러서 답하기" : "답을 기다려요")]
+      : h("p", { class: "muted" }, "기다리는 요청이 없어요"));
+
+  const md = t.slice(5), past = posts.find(p => p.photo && arrived(p) && key(new Date(p.created_at)).slice(5) === md && key(new Date(p.created_at)) < t);
+  const next = members.filter(m => m.birthday).map(m => { let k = t.slice(0, 4) + m.birthday.slice(4); if (k < t) k = +t.slice(0, 4) + 1 + k.slice(4); return [k, m]; }).sort((a, b) => a[0].localeCompare(b[0]))[0];
+  const dday = next ? Math.round((Date.parse(next[0]) - Date.parse(t)) / 864e5) : 0;
+  const memory = tile("🎂 추억·생일", "half", false, () => go("memory"),
+    past ? h("div", { class: "line" }, h("b", {}, "예전 오늘"), h("span", {}, clip(past.body, 14))) : null,
+    next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
+
+  return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
+    installBar(), album, schedule, news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+}
+
+const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
+
+/* ───── 공유 앨범 ───── */
+let albumBy = "date";
+async function albumView() {
+  const [posts, replies, hearts] = await Promise.all([DB.list("posts"), DB.list("replies"), DB.list("hearts")]);
+  const photos = posts.filter(p => p.photo && arrived(p));
+  markSeen("album");
+  const file = h("input", { type: "file", accept: "image/*" }), caption = kept(h("input", { placeholder: "한마디 (안 써도 돼요)", maxlength: 200 }), "caption");
+  const add = card("", head("📷 사진 올리기"), h("label", { class: "file" }, "사진 고르기", file), caption,
+    btn("올리기 (가족 모두에게)", async () => {
+      if (!file.files[0]) return toast("사진을 골라 주세요.");
+      toast("올리는 중이에요…");
+      const path = me + "/" + crypto.randomUUID() + ".jpg";
+      await DB.upload("shared", path, await shrink(file.files[0]));
+      try { await DB.add("posts", { kind: "thanks", body: caption.value.trim() || "📷", mode: "all", people: [], photo: path }); }
+      catch (x) { await DB.remove("shared", path).catch(() => {}); throw x; }
+      caption.done(); toast("올렸어요!"); render();
+    }));
+  const one = p => {
+    const hs = hearts.filter(x => x.post_id === p.id), liked = hs.some(x => x.member === me);
+    const note = kept(h("input", { placeholder: "한 줄 댓글", maxlength: 200 }), "reply:" + p.id);
+    return card("", head(tag(p.author), when(p.created_at)), p.mode !== "all" ? h("div", { class: "muted" }, "🔒 보이는 사람: " + scopeText(p)) : null, photo("shared", p.photo),
+      p.body !== "📷" ? h("div", { class: "body" }, p.body) : null,
+      replies.filter(r => r.post_id === p.id).map(r => h("div", { class: "reply" }, h("b", {}, who(r.author).name + " "), r.body)),
+      h("form", { class: "row", onsubmit: run(async () => { if (!note.value.trim()) return; await DB.add("replies", { post_id: p.id, body: note.value.trim() }); note.done(); render(); }) }, note, h("button", { class: "chip" }, "댓글")),
+      h("div", { class: "row" }, btn("❤️ " + hs.length, async () => { liked ? await DB.del("hearts", { post_id: p.id, member: me }) : await DB.add("hearts", { post_id: p.id }); render(); }, "chip" + (liked ? " on" : "")),
+        p.author === me ? confirmBtn("지우기", async () => { await DB.del("posts", { id: p.id }); await DB.remove("shared", p.photo); render(); }) : null));
+  };
+  const groups = new Map();
+  for (const p of photos) { const g = albumBy === "date" ? new Date(p.created_at).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" }) : tag(p.author); if (!groups.has(g)) groups.set(g, []); groups.get(g).push(p); }
+  return [back("공유 앨범"), add,
+    h("div", { class: "row" }, [["date","날짜별"],["who","사람별"]].map(([v, x]) => btn(x, () => { albumBy = v; render(); }, "chip" + (albumBy === v ? " on" : "")))),
+    photos.length ? [...groups].map(([g, list]) => [h("h2", {}, g), list.map(one)]) : h("p", { class: "muted" }, "아직 사진이 없어요. 첫 사진을 올려 보세요.")];
+}
+
+/* ───── 오늘의 질문 ───── */
+async function questionView() {
+  const t = today();
+  const [all, count] = await Promise.all([DB.list("answers"), DB.rpc("answer_count", { p_day: t })]);
+  const ans = all.filter(a => a.day === t), answered = ans.some(a => a.member === me);
+  const answer = kept(h("textarea", { placeholder: "내 답", maxlength: 1000, class: "short" }), "answer:" + t);
+  const past = [...new Set(all.map(a => a.day))].filter(d => d < t).sort().reverse().slice(0, 30);
+  const line = a => h("div", { class: "reply" }, h("b", {}, who(a.member).name + " "), a.body);
+  return [back("오늘의 질문"),
+    card("q", head("오늘", count + "명 답함"), h("div", { class: "body" }, todayQuestion()),
+      answered ? ans.map(line) : [h("div", { class: "help" }, "🔒 내가 답해야 다른 가족의 답이 열려요"), answer,
+        btn("답 보내기", async () => { if (!answer.value.trim()) return; await DB.add("answers", { day: t, body: answer.value.trim() }); answer.done(); render(); })]),
+    past.length ? [h("h2", {}, "지난 답 모아 보기"), past.map(d => card("", head(+d.slice(5, 7) + "월 " + +d.slice(8) + "일"), h("div", {}, QUESTIONS[Math.floor(Date.parse(d) / 864e5) % QUESTIONS.length]), all.filter(a => a.day === d).map(line)))] : null];
+}
+
+/* ───── 마음 날씨 ───── */
+async function weatherView() {
+  const t = today();
+  const [ws, rs] = await Promise.all([DB.list("weather", { day: t }), DB.list("reactions", { day: t })]);
   const mine = ws.find(w => w.member === me);
-  const note = h("input", { placeholder: "한마디 (안 써도 돼요)", maxlength: 60, value: mine?.note || "" });
-  const setSky = async icon => { await DB.put("weather", { member: me, day: t, icon, note: note.value.trim() }); render(); };
+  const note = kept(h("input", { placeholder: "한마디 (안 써도 돼요)", maxlength: 60, value: mine?.note || "" }), "note:" + t);
+  const setSky = async icon => { await DB.put("weather", { member: me, day: t, icon, note: note.value.trim() }); note.done(); render(); };
   const grid = h("div", { class: "grid2" }, members.map(m => {
     const w = ws.find(x => x.member === m.id), got = rs.filter(r => r.to_member === m.id);
-    const card_ = h("div", { class: "wx" }, h("div", { class: "i" }, w?.icon || "❔"), h("b", {}, m.name),
-      h("span", {}, w ? (SKY.find(s => s[0] === w.icon)?.[1] || "") + (w.note ? " · " + w.note : "") : m.id === me ? "오늘 기분 날씨를 아직 안 골랐어요 · 아래에서 골라 주세요" : "오늘 기분 날씨를 아직 안 골랐어요"),
+    return h("div", { class: "wx" }, h("div", { class: "i" }, w?.icon || "❔"), h("b", {}, m.name),
+      h("span", {}, w ? (SKY.find(s => s[0] === w.icon)?.[1] || "") + (w.note ? " · " + w.note : "") : "아직 안 골랐어요"),
       got.map(r => h("small", {}, who(r.from_member).name + ": " + REACT[r.kind])),
       w && m.id !== me && GLOOMY.includes(w.icon) ? h("div", { class: "row center" }, Object.entries(REACT).map(([k, label]) =>
         got.some(r => r.from_member === me && r.kind === k) ? null :
         btn(label, async () => { await DB.add("reactions", { to_member: m.id, day: t, kind: k }); toast(m.name + "에게 보냈어요"); render(); }, "chip"))) : null);
-    // 내 칸을 누르면 아래 날씨 고르는 곳으로 내려간다
-    if (m.id === me) { card_.classList.add("tap"); card_.setAttribute("role", "button"); card_.tabIndex = 0; card_.onclick = card_.onkeydown = e => { if (e.type === "keydown" && e.key !== "Enter") return; document.getElementById("pick-sky").scrollIntoView({ behavior: "smooth", block: "center" }); }; }
-    return card_;
   }));
-  const go = (label, text, f) => h("div", { class: "row" }, h("span", { class: "badge" }, label), btn(text, () => { tab = "family"; filter = f; scrollTo(0, 0); render(); }, "chip"));
-  const asks = posts.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
-  const reqs = money.filter(r => r.status === "wait" && r.parent === me).length;
-  const todo = [asks ? go("답 기다리는 중", "나에게 온 질문 " + asks + "개 ›", "question") : null, reqs ? go("용돈 요청", reqs + "건 ›", "money") : null,
-    coupons.some(c => c.from_member === me && c.used_at && !c.confirmed_at) ? go("쿠폰", "사용 확인 ›", "coupon") : null].filter(Boolean);
-  const q = QUESTIONS[Math.floor(Date.parse(t) / 864e5) % QUESTIONS.length];
-  const answered = ans.some(a => a.member === me);
-  const answer = h("textarea", { placeholder: "내 답", maxlength: 1000, class: "short" });
-  return [h("h1", {}, "오늘 우리집"),
-    card("q", head("📌 오늘·내일 일정", soon.length + "개"), soon.length ? soon : h("div", { class: "muted" }, "일정이 없어요")),
-    grid,
-    h("div", { id: "pick-sky" }, card("", head("내 날씨 고르기"), h("div", { class: "skies" }, SKY.map(([i, n]) => { const b = btn(i, () => setSky(i), "chip big" + (mine?.icon === i ? " on" : "")); b.append(h("small", {}, n)); return b; })), note,
-      mine ? btn("한마디 저장", () => setSky(mine.icon), "btn ghost") : null)),
-    todo.length ? card("", head("나를 기다리는 것"), todo) : null,
-    card("q", head("오늘의 가족 질문", count + "명 답함"), h("div", { class: "body" }, q),
-      answered ? ans.map(a => h("div", { class: "reply" }, h("b", {}, who(a.member).name + " "), a.body))
-               : [h("div", { class: "help" }, "🔒 내가 답해야 다른 가족의 답이 열려요"), answer, btn("답 보내기", async () => { if (!answer.value.trim()) return; await DB.add("answers", { day: t, body: answer.value.trim() }); render(); })])];
+  return [back("마음 날씨"),
+    card("", head("오늘 내 기분 날씨 고르기"), h("div", { class: "skies" }, SKY.map(([i, n]) => { const b = btn(i, () => setSky(i), "chip big" + (mine?.icon === i ? " on" : "")); b.append(h("small", {}, n)); return b; })), note,
+      mine ? btn("한마디 저장", () => setSky(mine.icon), "btn ghost") : null),
+    grid];
 }
 
 /* ───── 내 일기 ───── */
@@ -374,12 +500,13 @@ async function diaryView() {
     btn("인쇄하기", () => print(), "btn ghost"), btn("적어 뒀어요", () => { pendingKey = null; render(); }))];
   if (!diaryKey) {
     const [row] = await DB.list("diary_keys", { member: me });
-    const p1 = h("input", { type: "password", placeholder: "일기 비밀번호 (8자 이상)" }), p2 = h("input", { type: "password", placeholder: "한 번 더" });
-    if (!row) return [title, card("", head("일기 잠금 만들기"), h("p", { class: "muted" }, "일기는 이 비밀번호로 잠겨서 저장돼요. 다른 가족도, 서버 주인도 읽을 수 없어요. 로그인 비밀번호와 다르게 정해 주세요."), p1, p2,
+    const p1 = h("input", { type: "password", placeholder: "일기 비밀번호 (8자 이상)", autocomplete: "off" }), p2 = h("input", { type: "password", placeholder: "한 번 더" });
+    if (!row) return [title, card("", head("일기 잠금 만들기"), h("p", { class: "muted" }, "일기는 이 비밀번호로 잠겨서 저장돼요. 비밀번호를 모르면 가족도 읽을 수 없어요. 로그인 비밀번호와 다르게, 길게(문장도 좋아요) 정할수록 안전해요."), p1, p2,
       btn("만들기", async () => {
         if (p1.value.length < 8 || p1.value !== p2.value) return toast("8자 이상, 두 칸이 같아야 해요.");
         const made = await LOCK.create(p1.value);
-        await DB.put("diary_keys", { member: me, ...made.row });
+        try { await DB.add("diary_keys", { member: me, ...made.row }); }
+        catch { toast("이미 만들어 둔 일기 잠금이 있어요."); return render(); }
         diaryKey = made.key; pendingKey = made.recovery; render();
       }))];
     const rk = h("input", { placeholder: "복구 열쇠", autocapitalize: "characters" });
@@ -396,6 +523,7 @@ async function diaryView() {
   const all = {};
   for (const r of rows) if (r.day.startsWith(month)) all[r.day] = await LOCK.openText(diaryKey, r);
   const e = all[day] || { mood: 0, text: "", photos: [] };
+  const dk = "diary:" + day, mk = "mood:" + day;
   const [y, m] = month.split("-").map(Number);
   const move = n => { month = key(new Date(y, m - 1 + n, 1)).slice(0, 7); day = month === today().slice(0, 7) ? today() : month + "-01"; render(); };
   const cal = h("div", { class: "cal" }, [..."일월화수목금토"].map(w => h("small", {}, w)));
@@ -404,10 +532,10 @@ async function diaryView() {
     const k = month + "-" + pad(n);
     cal.append(btn(n + (all[k] ? "\n" + (all[k].mood ? MOODS[all[k].mood - 1].split(" ")[0] : "•") : ""), () => { day = k; render(); }, "d" + (k === day ? " on" : "")));
   }
-  let mood = e.mood, photos = [...e.photos];
-  const text = h("textarea", { placeholder: "오늘 있었던 일, 마음에 남은 것", maxlength: 20000, value: e.text });
+  let mood = unsaved.has(mk) ? unsaved.get(mk) : e.mood, photos = [...e.photos];
+  const text = kept(h("textarea", { placeholder: "오늘 있었던 일, 마음에 남은 것", maxlength: 20000, value: e.text }), dk);
   const file = h("input", { type: "file", accept: "image/*", "aria-label": "사진 넣기" });
-  const moodRow = h("div", { class: "row" }, MOODS.map((label, i) => btn(label, ev => { mood = mood === i + 1 ? 0 : i + 1; [...moodRow.children].forEach((b, j) => b.classList.toggle("on", mood === j + 1)); }, "chip" + (mood === i + 1 ? " on" : ""))));
+  const moodRow = h("div", { class: "row" }, MOODS.map((label, i) => btn(label, ev => { mood = mood === i + 1 ? 0 : i + 1; unsaved.set(mk, mood); [...moodRow.children].forEach((b, j) => b.classList.toggle("on", mood === j + 1)); }, "chip" + (mood === i + 1 ? " on" : ""))));
   const save = async () => {
     if (file.files[0]) {
       const path = me + "/" + crypto.randomUUID() + ".bin";
@@ -415,16 +543,22 @@ async function diaryView() {
       photos.push(path);
     }
     await DB.put("diary", { member: me, day, ...(await LOCK.lockText(diaryKey, { mood, text: text.value, photos })) });
-    toast("저장했어요"); render();
+    text.done(); unsaved.delete(mk); toast("저장했어요"); render();
   };
   const pts = Object.keys(all).sort().filter(k => all[k].mood).map(k => +k.slice(8) + "일 " + MOODS[all[k].mood - 1].split(" ")[0]);
   return [title,
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), cal, head("이달의 기분 흐름"), h("div", {}, pts.join(" → ") || "기분을 고르면 여기에 이어져요.")),
     card("", head(+day.slice(5, 7) + "월 " + +day.slice(8) + "일"), moodRow, text,
       e.photos.map(p => h("div", {}, photo("diary", p, diaryKey), confirmBtn("사진 빼기", async () => { photos = photos.filter(x => x !== p); await save(); await DB.remove("diary", p); }))),
-      file, btn("저장", save),
+      h("label", { class: "file" }, "📷 사진 넣기 (안 해도 돼요)", file), unsaved.has(dk) || unsaved.has(mk) ? h("p", { class: "muted" }, "✏️ 아직 저장하지 않은 내용이 있어요") : null, btn("저장", save),
       all[day] ? confirmBtn("이 날 일기 지우기", async () => { await DB.del("diary", { member: me, day }); for (const p of e.photos) await DB.remove("diary", p); render(); }) : null),
-    btn("일기 잠그기", () => { diaryKey = null; urls.clear(); render(); }, "btn ghost")];
+    btn("일기 잠그기", () => { lockDiary(); render(); }, "btn ghost")];
+}
+
+function lockDiary() {
+  diaryKey = null; pendingKey = null;
+  for (const k of [...unsaved.keys()]) if (/^(diary|mood):/.test(k)) unsaved.delete(k);
+  urls.forEach(u => URL.revokeObjectURL(u)); urls.clear();
 }
 
 /* ───── 추억 ───── */
@@ -435,7 +569,7 @@ async function memoryView() {
   const old = draft?.kind === "birthday" ? draft : null; draft = null;
   const kind = select([["capsule","타임캡슐 편지 (1년 뒤 열림)"],["birthday","생일 롤링페이퍼 (생일에 열림)"]], old ? "birthday" : null);
   const to = select(others().map(m => [m.id, m.emoji + " " + m.name]), old?.target);
-  const body = h("textarea", { placeholder: "편지 쓰기", maxlength: 4000 });
+  const body = kept(h("textarea", { placeholder: "편지 쓰기", maxlength: 4000 }), "letter");
   const letters = posts.filter(p => p.kind === "capsule" || p.kind === "birthday");
   const size = select([["16","보통 글씨"],["19","큰 글씨"],["22","아주 큰 글씨"]], localStorage.getItem("size") || "16");
   size.onchange = () => { try { localStorage.setItem("size", size.value); } catch {} applySize(size.value); };
@@ -444,18 +578,29 @@ async function memoryView() {
     card("", head("편지 남기기"), kind, to, body, btn("봉투에 넣기", async () => {
       if (!body.value.trim() || !to.value) return;
       try { await DB.add("posts", { kind: kind.value, target: to.value, body: body.value.trim() }); } catch { return toast("받는 사람의 생일이 등록돼 있는지 확인해 주세요."); }
-      toast("봉투에 넣었어요 💌"); render();
+      body.done(); toast("봉투에 넣었어요 💌"); render();
     })),
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
-    card("", head("설정"), size,
-      btn("공유칸·추억 내려받기 (백업)", async () => {
+    card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(),
+      btn("기록 보관용 파일 받기", async () => {
         const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events"]) data[t] = await DB.list(t);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
       }, "btn ghost"),
-      DB.demo ? null : btn("로그아웃", async () => { await DB.signOut(); diaryKey = null; loginView(false); }, "btn ghost"))];
+      DB.demo ? null : btn("로그아웃", async () => {
+        try { const sub = await (await navigator.serviceWorker?.getRegistration())?.pushManager?.getSubscription(); if (sub) { await DB.del("push_subs", { endpoint: sub.endpoint }); await sub.unsubscribe(); } } catch {}
+        await DB.signOut(); location.reload(); // 남은 일기·사진이 다음 사람에게 보이지 않게 새로 연다
+      }, "btn ghost"))];
 }
 
-const VIEWS = { home: homeView, cal: calendarView, diary: diaryView, family: familyView, memory: memoryView };
+function passwordForm() {
+  const p = h("input", { type: "password", placeholder: "새 로그인 비밀번호 (8자 이상)", autocomplete: "new-password" });
+  return [p, btn("로그인 비밀번호 바꾸기", async () => {
+    if (p.value.length < 8) return toast("8자 이상이에요.");
+    await DB.password(p.value); p.value = ""; toast("바꿨어요");
+  }, "btn ghost")];
+}
+
+const VIEWS = { album: albumView, question: questionView, weather: weatherView, home: homeView, cal: calendarView, diary: diaryView, family: familyView, memory: memoryView };
 let turn = 0;
 async function render() {
   const n = ++turn, shown = tab;
@@ -464,11 +609,12 @@ async function render() {
     const nodes = await VIEWS[shown]();
     if (n !== turn) return;
     const y = scrollY;
+    $("#view").className = shown;
     $("#view").replaceChildren(...(DB.demo ? [h("p", { class: "demo" }, "예시 모드 · 서버를 연결하기 전이라 새로 열면 사라져요")] : []), ...nodes.flat(9).filter(Boolean));
     scrollTo(0, y);
   } catch (x) { console.error(x); toast("불러오지 못했어요. 인터넷을 확인해 주세요."); }
   $("nav").hidden = false;
-  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === (["album","question","weather"].includes(tab) ? "home" : tab)));
 }
 const applySize = s => document.documentElement.style.fontSize = s + "px";
 
@@ -479,12 +625,50 @@ async function start() {
   if (!members.some(m => m.id === me)) return loginView(true);
   render();
 }
-// 카카오톡·인스타 안에서 열면 알림과 홈 화면 추가가 안 되므로 알려 준다
-const inApp = /KAKAOTALK|Instagram|FBAN|FBAV|Line\//i.exec(navigator.userAgent);
+// 카카오톡·인스타 안에서 열면 알림과 홈 화면 추가가 안 되므로, 바깥 브라우저로 안내한다
+const inApp = /KAKAOTALK|Instagram|FBAN|FBAV|Line\//i.exec(UA);
 if (inApp) {
-  const how = h("p", { hidden: true }, /KAKAOTALK/i.test(inApp[0]) ? "오른쪽 아래 ⋯ 를 누르고 '다른 브라우저로 열기'를 골라 주세요." : "오른쪽 위 ⋯ 를 누르고 '외부 브라우저에서 열기'를 골라 주세요.", h("br"), "처음 한 번은 아이디·비밀번호로 다시 들어가야 해요.");
-  document.body.prepend(h("button", { type: "button", class: "inapp", onclick: () => how.hidden = !how.hidden }, "사파리로 열어야 알림과 홈 화면 추가가 돼요 (누르면 방법)", how));
+  const kakao = /KAKAOTALK/i.test(inApp[0]), browser = isAndroid ? "크롬(또는 삼성 인터넷)" : "사파리";
+  const how = h("p", { hidden: !kakao ? true : null },
+    (kakao ? "버튼이 안 되면 오른쪽 아래 ⋯ (안 보이면 오른쪽 위 ⋮) 를 누르고 '다른 브라우저로 열기'를 골라 주세요." : "오른쪽 위 ⋯ 를 누르고 '외부 브라우저에서 열기'를 골라 주세요.") + " 처음 한 번은 아이디·비밀번호로 다시 들어가야 해요.");
+  document.body.prepend(h("div", { class: "inapp" },
+    h("button", { type: "button", onclick: () => { if (kakao) location.href = "kakaotalk://web/openExternal?url=" + encodeURIComponent(location.href); else how.hidden = !how.hidden; } },
+      browser + "로 열어야 알림과 홈 화면 추가가 돼요 " + (kakao ? "(눌러서 열기)" : "(누르면 방법)")), how));
 }
+
+// 홈 화면에 추가
+let installEvent = null;
+const joined = () => members.some(m => m.id === me);
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvent = e; if (joined() && tab === "home") render(); });
+addEventListener("appinstalled", () => { installEvent = null; if (joined()) render(); });
+const snoozed = () => { try { return Date.now() < +localStorage.getItem("install-later"); } catch { return false; } };
+function installBar() {
+  if (installed() || inApp || snoozed() || !(isIOS || isAndroid || installEvent)) return null;
+  const bar = h("div", { class: "install" },
+    btn("📲 홈 화면에 추가", async () => {
+      if (installEvent) { const e = installEvent; installEvent = null; await e.prompt(); await e.userChoice; return render(); }
+      installGuide();
+    }, "btn"),
+    btn("다음에", () => { try { localStorage.setItem("install-later", Date.now() + 7 * 864e5); } catch {} bar.remove(); }, "chip"));
+  return bar;
+}
+// 아이폰은 웹 화면이 직접 추가할 수 없어서 순서를 그림으로 보여 준다
+function installGuide() {
+  const steps = isIOS
+    ? [["⬆️", "① 공유 버튼 누르기 (네모에서 화살표가 나온 모양. 안 보이면 ⋯ 를 먼저)"], ["➕", "② '홈 화면에 추가' 고르기 (아래로 내리면 있어요)"], ["✅", "③ 오른쪽 위 '추가' 누르기"]]
+    : [["⋮", "① 브라우저 메뉴(⋮ 또는 ≡) 누르기"], ["➕", "② '홈 화면에 추가' 또는 '현재 페이지 추가 → 홈 화면' 고르기"], ["✅", "③ '추가' 누르기"]];
+  const ui = h("div", { class: "guide", role: "dialog" },
+    h("div", { class: "card" }, h("b", {}, "홈 화면에 추가하는 법"), steps.map(([i, t]) => h("div", { class: "step" }, h("span", {}, i), h("div", {}, t))), h("button", { type: "button", class: "btn", onclick: () => ui.remove() }, "알겠어요")),
+    isIOS ? h("div", { class: "arrow", "aria-hidden": "true" }, "⬇️ 공유 버튼은 보통 화면 아래(또는 주소창 옆)에 있어요") : null);
+  document.body.append(ui);
+}
+
+// 3분 넘게 다른 화면에 있었으면 일기를 다시 잠근다
+let hiddenAt = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) hiddenAt = Date.now();
+  else if (diaryKey && !pendingKey && hiddenAt && Date.now() - hiddenAt > 180000) { lockDiary(); if (tab === "diary") render(); }
+});
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; scrollTo(0, 0); render(); });
 try { applySize(localStorage.getItem("size") || 16); } catch {}
 start().catch(x => { console.error(x); toast("서버에 연결하지 못했어요."); });

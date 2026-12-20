@@ -15,13 +15,25 @@ function real() {
       if (r.error) must(await sb.auth.signInWithPassword({ email: mail(id), password: pw }));
     },
     async signOut() { await sb.auth.signOut(); },
+    async password(pw) { must(await sb.auth.updateUser({ password: pw })); },
     async list(t, eq = {}) {
-      let q = sb.from(t).select("*");
-      for (const k in eq) q = q.eq(k, eq[k]);
-      if (t === "posts" || t === "coupons" || t === "allowance") q = q.order("created_at", { ascending: false });
-      if (t === "replies") q = q.order("created_at");
-      if (t === "diary") q = q.order("day");
-      return must(await q.limit(1000));
+      // 서버는 한 번에 1000줄까지만 주므로 끝까지 나눠 읽는다
+      const rows = [];
+      for (let from = 0; ; from += 1000) {
+        let q = sb.from(t).select("*");
+        for (const k in eq) q = q.eq(k, eq[k]);
+        if (t === "posts" || t === "coupons" || t === "allowance") q = q.order("created_at", { ascending: false }).order("id");
+        if (t === "replies") q = q.order("created_at").order("id");
+        if (t === "diary") q = q.order("day").order("member");
+        if (t === "hearts") q = q.order("post_id").order("member");
+        if (t === "events" || t === "reactions") q = q.order("id");
+        if (t === "answers") q = q.order("day").order("member");
+        if (t === "members") q = q.order("created_at").order("id");
+        if (t === "weather") q = q.order("member").order("day");
+        const page = must(await q.range(from, from + 999));
+        rows.push(...page);
+        if (page.length < 1000) return rows;
+      }
     },
     async add(t, row) { must(await sb.from(t).insert(row)); },
     async put(t, row) { must(await sb.from(t).upsert(row)); },
@@ -72,13 +84,22 @@ function demo() {
     return r;
   };
   const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"] };
+  // 예시 사진 (화면 확인용으로 그때그때 그린다)
+  [["u3","눈사람 만들었어!","⛄","#bcd6e8"],["u4","우리 가족 그림","🎨","#f6dfae"],["u2","오늘 저녁은 삼겹살","🍖","#d9b8a0"]].forEach(([author, body, icon, bg], i) => {
+    const c = document.createElement("canvas"); c.width = c.height = 400;
+    const g = c.getContext("2d"); g.fillStyle = bg; g.fillRect(0, 0, 400, 400); g.font = "170px sans-serif"; g.textAlign = "center"; g.textBaseline = "middle"; g.fillText(icon, 200, 210);
+    const path = author + "/s" + i + ".jpg";
+    files["shared/" + path] = new Promise(ok => c.toBlob(ok, "image/jpeg"));
+    T.posts.push(post({ id: "ph" + i, author, kind: "thanks", body, photo: path }));
+  });
   return {
     demo: true,
     async uid() { return me; },
-    async signIn() {}, async signUp() {}, async signOut() {},
+    async signIn() {}, async signUp() {}, async signOut() {}, async password() {},
     async list(t, eq = {}) {
       let rows = T[t].filter(r => match(r, eq));
       if (t === "posts") rows = rows.filter(seen).sort((a, b) => b.created_at.localeCompare(a.created_at));
+      if (t === "replies" || t === "hearts") rows = rows.filter(r => T.posts.some(p => p.id === r.post_id && seen(p)));
       if (t === "allowance") rows = rows.filter(r => r.child === me || r.parent === me || r.open);
       if (t === "answers") rows = rows.filter(r => r.member === me || T.answers.some(a => a.day === r.day && a.member === me));
       return structuredClone(rows);
