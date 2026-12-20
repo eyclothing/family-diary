@@ -1115,7 +1115,7 @@ async function memoryView() {
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
     card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(), DB.demo ? null : keyForm(),
       btn("기록 보관용 파일 받기", async () => {
-        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands","points","point_presets","point_settings","point_requests"]) data[t] = await DB.list(t).catch(() => []);
+        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands","points","point_presets","point_settings","point_requests","chats"]) data[t] = await DB.list(t).catch(() => []);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
       }, "btn ghost"),
       DB.demo ? null : btn("로그아웃", async () => {
@@ -1143,7 +1143,116 @@ function passwordForm() {
   }, "btn ghost")];
 }
 
-const VIEWS = { album: albumView, question: questionView, weather: weatherView, home: homeView, cal: calendarView, diary: diaryView, family: familyView, memory: memoryView };
+/* ───── 채팅: 방 목록 → 방. chatRoom 은 undefined(목록) · null(가족 모두) · 방 id ───── */
+let chatRoom, chatPick = false, chatRows = [], chatOpen = null, chatOn = false;
+const chatEnd = () => scrollTo(0, document.documentElement.scrollHeight);
+const seenKey = room => "chat:" + (room || "all");
+const unread = rows => rows.filter(r => r.author !== me && Date.parse(r.created_at) > (Date.parse(seenAt(seenKey(r.room))) || 0)).length;
+function chatRead(rows) {
+  const last = rows.at(-1);
+  if (last && !document.hidden) try { localStorage.setItem("seen:" + me + ":" + seenKey(last.room), last.created_at); } catch {}
+}
+// 메뉴의 안 읽은 수 (서버 준비 전이면 조용히 넘어간다)
+const chatBadge = () => DB.chats().then(rows => {
+  const n = unread(rows), b = document.querySelector("nav [data-tab=chat] b");
+  b.hidden = !n; b.textContent = n > 99 ? "99+" : n;
+}).catch(() => {});
+const roomName = (room, list) => room ? members.filter(m => list.some(x => x.room === room && x.member === m.id)).map(m => m.name).join("·") : "가족 모두";
+const clock = d => d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+function chatLines() {
+  let shown = "";
+  return chatRows.flatMap(r => {
+    const d = new Date(r.created_at), k = key(d), mine = r.author === me;
+    const text = h("div", { class: "bubble" }, r.body);
+    const line = h("div", { class: "msg" + (mine ? " mine" : "") }, mine ? null : h("small", {}, tag(r.author)),
+      h("div", { class: "said" }, text, h("time", {}, clock(d))));
+    if (mine || isParent()) { // 누르면 지우기가 나온다
+      text.setAttribute("role", "button"); text.tabIndex = 0;
+      text.onclick = () => { chatOpen = chatOpen === r.id ? null : r.id; paintChat(); };
+      if (chatOpen === r.id) line.append(confirmBtn("지우기", async () => { await DB.del("chats", { id: r.id }); chatOpen = null; await drawChat(); }, "한 번 더"));
+    }
+    const day = k === shown ? null : h("div", { class: "chatday" }, md(k));
+    shown = k;
+    return day ? [day, line] : [line];
+  });
+}
+// 입력칸은 그대로 두고 말풍선만 다시 그린다
+function paintChat(toEnd) {
+  const log = document.querySelector("#chatlog");
+  if (!log) return;
+  const atEnd = innerHeight + scrollY >= document.documentElement.scrollHeight - 80;
+  log.replaceChildren(...chatLines());
+  if (toEnd || atEnd) chatEnd();
+}
+// 새 글이 왔거나 화면을 다시 열었을 때
+async function drawChat(toEnd) {
+  const room = chatRoom;
+  if (tab === "chat" && room !== undefined) {
+    const rows = await DB.chats(room).catch(() => null);
+    if (rows && room === chatRoom) { chatRows = rows; paintChat(toEnd); chatRead(rows); }
+  } else if (tab === "chat" && !chatPick) return render();
+  await chatBadge();
+}
+const openRoom = room => { chatRoom = room; chatPick = false; chatOpen = null; scrollTo(0, 0); render(); };
+function pickView() {
+  const boxes = others().map(m => ({ id: m.id, box: h("input", { type: "checkbox" }) , name: tag(m.id) }));
+  return [h("div", { class: "top" }, btn("‹ 목록", () => openRoom(undefined), "chip"), h("h1", {}, "새 대화")),
+    card("", h("p", { class: "muted" }, "보낼 사람을 고르세요 (여러 명 가능)"),
+      boxes.map(x => h("label", { class: "pickrow" }, x.box, h("span", {}, x.name))),
+      btn("대화 시작", async () => {
+        const ids = boxes.filter(x => x.box.checked).map(x => x.id);
+        if (!ids.length) return toast("보낼 사람을 골라 주세요.");
+        openRoom(await DB.rpc("open_room", { p_members: ids }));
+      }))];
+}
+async function chatListView() {
+  const [rooms, list] = await Promise.all([DB.list("chat_rooms"), DB.list("chat_members")]);
+  const rows = await Promise.all([null, ...rooms.map(r => r.id)].map(async id => {
+    const msgs = await DB.chats(id, 100);
+    return { id, last: msgs.at(-1), n: unread(msgs), at: msgs.at(-1)?.created_at || rooms.find(r => r.id === id)?.created_at || "" };
+  }));
+  const [family, ...rest] = rows;
+  rest.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const item = r => {
+    const d = r.last && new Date(r.last.created_at);
+    const el = h("div", { class: "card room", role: "button", tabindex: "0" },
+      h("div", {}, h("b", {}, roomName(r.id, list)), h("p", { class: "muted" }, r.last ? r.last.body : "아직 글이 없어요")),
+      h("div", { class: "side" }, h("small", {}, d ? (key(d) === today() ? clock(d) : md(key(d))) : ""), r.n ? h("i", {}, r.n > 99 ? "99+" : r.n) : null));
+    el.onclick = () => openRoom(r.id);
+    el.onkeydown = e => { if (e.key === "Enter") openRoom(r.id); };
+    return el;
+  };
+  return [h("div", { class: "top" }, h("h1", {}, "💬 채팅"), btn("＋ 새 대화", () => { chatPick = true; scrollTo(0, 0); render(); }, "btn")),
+    item(family), ...rest.map(item)];
+}
+async function chatRoomView() {
+  const room = chatRoom;
+  const [rows, list] = await Promise.all([DB.chats(room), DB.list("chat_members")]);
+  chatRows = rows; chatRead(rows);
+  const input = kept(h("input", { placeholder: "메시지", maxlength: 500, enterkeyhint: "send", autocomplete: "off", "aria-label": "메시지" }), seenKey(room));
+  let busy = false;
+  const form = h("form", { class: "chatbar", onsubmit: run(async () => {
+    const body = input.value.trim();
+    if (!body || busy) return;
+    busy = true;
+    try {
+      const id = crypto.randomUUID();
+      await DB.add("chats", { id, body, room });
+      if (input.value.trim() === body) { input.value = ""; input.done(); }
+      DB.ping({ chat: id });
+      await drawChat(true);
+    } finally { busy = false; }
+  }) }, input, h("button", { class: "btn", onmousedown: e => e.preventDefault() }, "보내기"));
+  const log = h("div", { id: "chatlog" }, rows.length ? chatLines() : h("p", { class: "muted" }, "첫 이야기를 남겨 보세요"));
+  setTimeout(() => { form.style.bottom = document.querySelector("nav").offsetHeight + "px"; chatEnd(); });
+  return [h("div", { class: "top" }, btn("‹ 목록", () => openRoom(undefined), "chip"), h("h1", {}, roomName(room, list))), log, form];
+}
+async function chatView() {
+  try { return chatPick ? pickView() : await (chatRoom === undefined ? chatListView() : chatRoomView()); }
+  catch (x) { console.warn(x); return [h("h1", {}, "💬 채팅"), card("", h("p", { class: "muted" }, "채팅을 불러오지 못했어요. 잠시 뒤 다시 들어와 주세요."))]; }
+}
+
+const VIEWS = { chat: chatView, album: albumView, question: questionView, weather: weatherView, home: homeView, cal: calendarView, diary: diaryView, family: familyView, memory: memoryView };
 let turn = 0;
 async function render() {
   const n = ++turn, shown = tab;
@@ -1157,6 +1266,8 @@ async function render() {
     scrollTo(0, y);
   } catch (x) { console.error(x); toast("불러오지 못했어요. 인터넷을 확인해 주세요."); }
   $("nav").hidden = false;
+  if (!chatOn) { chatOn = true; DB.watch("chats", () => drawChat()); }
+  chatBadge();
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === (["album","question","weather"].includes(tab) ? "home" : tab)));
 }
 const applySize = s => document.documentElement.style.fontSize = s + "px";
@@ -1210,10 +1321,11 @@ function installGuide() {
 // 3분 넘게 다른 화면에 있었으면 일기를 다시 잠근다
 let hiddenAt = 0;
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && chatOn) drawChat(); // 화면을 다시 열면 밀린 채팅을 읽는다
   if (document.hidden) hiddenAt = Date.now();
   else if (diaryKey && !pendingKey && hiddenAt && Date.now() - hiddenAt > 180000) { lockDiary(); if (tab === "diary") render(); }
 });
-document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; scrollTo(0, 0); render(); });
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.tab; chatRoom = undefined; chatPick = false; scrollTo(0, 0); render(); });
 try { applySize(localStorage.getItem("size") || 16); } catch {}
 start().catch(x => { console.error(x); toast("서버에 연결하지 못했어요."); });
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js").catch(() => {});

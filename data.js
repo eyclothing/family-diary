@@ -28,7 +28,8 @@ function real() {
         let q = sb.from(t).select("*");
         for (const k in eq) q = q.eq(k, eq[k]);
         if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands" || t === "points" || t === "point_requests") q = q.order("created_at", { ascending: false }).order("id");
-        if (t === "replies") q = q.order("created_at").order("id");
+        if (t === "replies" || t === "chats" || t === "chat_rooms") q = q.order("created_at").order("id");
+        if (t === "chat_members") q = q.order("room").order("member");
         if (t === "diary") q = q.order("day").order("member");
         if (t === "hearts") q = q.order("post_id").order("member");
         if (t === "events" || t === "reactions") q = q.order("id");
@@ -42,6 +43,18 @@ function real() {
       }
     },
     async add(t, row) { must(await sb.from(t).insert(row)); },
+    // 채팅: 최근 글만 읽고(방 null = 가족 모두, 안 주면 내 모든 방), 바뀌면 바로 알려 준다
+    async chats(room, n = 200) {
+      let q = sb.from("chats").select("*");
+      if (room === null) q = q.is("room", null); else if (room) q = q.eq("room", room);
+      return must(await q.order("created_at", { ascending: false }).limit(n)).reverse();
+    },
+    watch(t, fn) {
+      sb.auth.getSession().then(({ data }) => {
+        if (data.session) sb.realtime.setAuth(data.session.access_token);
+        sb.channel(t).on("postgres_changes", { event: "*", schema: "public", table: t }, fn).subscribe(s => { if (s === "SUBSCRIBED") fn(); });
+      });
+    },
     async put(t, row) { must(await sb.from(t).upsert(row)); },
     async edit(t, id, patch) { must(await sb.from(t).update(patch).eq("id", id)); },
     async del(t, eq) { let q = sb.from(t).delete(); for (const k in eq) q = q.eq(k, eq[k]); must(await q); },
@@ -87,11 +100,14 @@ function demo() {
     point_presets: [["동생 돌보기",3],["설거지",2],["약속 안 지킴",-2]].map(([label, delta], i) => ({ id: "pp" + i, label, delta })),
     point_settings: [{ one: 1, share: false }],
     point_requests: [{ id: "rq1", child: "u3", points: 2, reason: "설거지 했어요", status: "wait", paid: 0, created_at: new Date().toISOString() }],
+    chats: [["u2","오늘 저녁 뭐 먹을까? 🍲",40],["u4","떡볶이!!",38],["u1","좋아, 6시까지 들어와",35],["u3","네 👍",3]].concat([["u3","엄마 내일 준비물 있어요",12,"rm1"]]).map(([author, body, m, room], i) => ({ id: "ch" + i, author, body, room: room || null, created_at: new Date(Date.now() - m * 6e4).toISOString() })),
+    chat_rooms: [{ id: "rm1", members_key: "u1,u3", created_at: new Date(Date.now() - 864e5).toISOString() }],
+    chat_members: [{ room: "rm1", member: "u1" }, { room: "rm1", member: "u3" }],
     diary: [], diary_keys: [], push_subs: [],
   };
   const match = (r, eq) => Object.keys(eq).every(k => r[k] === eq[k]);
   const seen = p => p.author === me || (new Date(p.visible_at) <= new Date() && (p.mode === "all" || (p.mode === "only") === p.people.includes(me)));
-  const defaults = { posts: "author", events: "author", errands: "author", allowance: "child", point_requests: "child", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
+  const defaults = { posts: "author", events: "author", errands: "author", allowance: "child", point_requests: "child", chats: "author", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
   const fill = (t, row) => {
     const r = { id: id(), created_at: now(), ...row };
     if (defaults[t]) r[defaults[t]] ??= me;
@@ -142,12 +158,19 @@ function demo() {
       if (t === "posts") rows = rows.filter(seen).sort((a, b) => b.created_at.localeCompare(a.created_at));
       if (t === "replies" || t === "hearts") rows = rows.filter(r => T.posts.some(p => p.id === r.post_id && seen(p)));
       if (t === "allowance") rows = rows.filter(r => r.child === me || r.parent === me || r.open);
+      if (t === "chat_rooms" || t === "chat_members") rows = rows.filter(r => T.chat_members.some(x => x.room === (r.room || r.id) && x.member === me));
       if (t === "point_requests") rows = rows.filter(r => r.child === me || T.members.find(m => m.id === me).role === "parent").map(r => ({ status: "wait", paid: 0, ...r }));
       if (t === "points") rows = rows.filter(r => r.child === me || T.members.find(m => m.id === me).role === "parent" || T.point_settings[0].share);
       if (t === "answers") rows = rows.filter(r => r.member === me || T.answers.some(a => a.day === r.day && a.member === me));
       return structuredClone(rows);
     },
     async add(t, row) { T[t].push(fill(t, row)); },
+    async chats(room, n = 200) {
+      const mine = T.chat_members.filter(x => x.member === me).map(x => x.room);
+      return structuredClone(T.chats.filter(c => (!c.room || mine.includes(c.room)) && (room === undefined || (c.room || null) === room))
+        .sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(-n));
+    },
+    watch() {},
     async put(t, row) {
       const r = { ...row }; if (defaults[t]) r[defaults[t]] ??= me;
       const i = T[t].findIndex(x => keys[t].every(k => x[k] === r[k]));
@@ -156,6 +179,13 @@ function demo() {
     async edit(t, i, patch) { Object.assign(T[t].find(r => r.id === i), patch); },
     async del(t, eq) { T[t] = T[t].filter(r => !match(r, eq)); },
     async rpc(f, a) {
+      if (f === "open_room") {
+        const ids = T.members.map(m => m.id).filter(i => i === me || a.p_members.includes(i));
+        if (ids.length === T.members.length) return null;
+        let r = T.chat_rooms.find(x => x.members_key === ids.join(","));
+        if (!r) { r = { id: id(), members_key: ids.join(","), created_at: now() }; T.chat_rooms.push(r); ids.forEach(member => T.chat_members.push({ room: r.id, member })); }
+        return r.id;
+      }
       if (f === "answer_count") return T.answers.filter(x => x.day === a.p_day).length;
       const addPoint = o => { const r = { id: id(), errand_id: null, created_at: now(), ...o }; T.points.unshift(r); return r.id; };
       const balance = c => T.points.filter(x => x.child === c).reduce((n, x) => n + x.delta, 0);
