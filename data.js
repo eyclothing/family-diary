@@ -15,7 +15,11 @@ function real() {
       if (r.error) must(await sb.auth.signInWithPassword({ email: mail(id), password: pw }));
     },
     async signOut() { await sb.auth.signOut(); },
-    async password(pw) { must(await sb.auth.updateUser({ password: pw })); },
+    async password(old, pw) {
+      const email = (await sb.auth.getSession()).data.session.user.email;
+      must(await sb.auth.signInWithPassword({ email, password: old }));
+      must(await sb.auth.updateUser({ password: pw }));
+    },
     async list(t, eq = {}) {
       // 서버는 한 번에 1000줄까지만 주므로 끝까지 나눠 읽는다
       const rows = [];
@@ -67,7 +71,7 @@ function demo() {
     events: [{ id: "e1", author: "u1", title: "수영 학원", day, at: "14:00", people: ["u3"], weekly: true },
              { id: "e2", author: "u1", title: "치과", day: next, at: "16:00", people: ["u4"], weekly: false }],
     allowance: [{ id: "a1", child: "u3", parent: "u1", amount: 8000, reason: "미술 준비물", open: false, status: "wait", paid: 0, comment: "", created_at: now() }],
-    diary: [], diary_keys: [], push_subs: [], pw_log: [],
+    diary: [], diary_keys: [], push_subs: [],
   };
   const match = (r, eq) => Object.keys(eq).every(k => r[k] === eq[k]);
   const seen = p => p.author === me || (new Date(p.visible_at) <= new Date() && (p.mode === "all" || (p.mode === "only") === p.people.includes(me)));
@@ -117,7 +121,7 @@ function demo() {
       if (f === "decide_allowance") Object.assign(T.allowance.find(x => x.id === a.p_id), { status: a.p_status, comment: a.p_comment, decided_at: now(), paid: a.p_status === "ok" ? T.allowance.find(x => x.id === a.p_id).amount : a.p_status === "part" ? a.p_paid : 0 });
       if (f === "grant_wish") T.posts.find(p => p.id === a.p_id).done = true;
       if (f === "use_coupon") T.coupons.find(c => c.id === a.p_id).used_at = now();
-      if (f === "reset_family_password") T.pw_log.push({ member: a.p_member, by_member: me, at: now() });
+      if (f === "new_recovery_code" || f === "recover_password") return "ok:ABCD-EFGH-JKMN-PQRS-TUVW-XYZ2";
       if (f === "confirm_coupon") T.coupons.find(c => c.id === a.p_id).confirmed_at = now();
       return "ok";
     },
