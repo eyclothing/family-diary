@@ -27,7 +27,7 @@ function real() {
       for (let from = 0; ; from += 1000) {
         let q = sb.from(t).select("*");
         for (const k in eq) q = q.eq(k, eq[k]);
-        if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands") q = q.order("created_at", { ascending: false }).order("id");
+        if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands" || t === "points") q = q.order("created_at", { ascending: false }).order("id");
         if (t === "replies") q = q.order("created_at").order("id");
         if (t === "diary") q = q.order("day").order("member");
         if (t === "hearts") q = q.order("post_id").order("member");
@@ -46,7 +46,7 @@ function real() {
     async edit(t, id, patch) { must(await sb.from(t).update(patch).eq("id", id)); },
     async del(t, eq) { let q = sb.from(t).delete(); for (const k in eq) q = q.eq(k, eq[k]); must(await q); },
     async rpc(f, a) { return must(await sb.rpc(f, a)); },
-    async ping(errand) { await sb.functions.invoke("notify", { body: { errand } }).catch(() => {}); },
+    async ping(body) { await sb.functions.invoke("notify", { body }).catch(() => {}); },
     async upload(bucket, path, blob) { must(await sb.storage.from(bucket).upload(path, blob, { upsert: false, contentType: blob.type || "application/octet-stream" })); },
     async download(bucket, path) { return must(await sb.storage.from(bucket).download(path)); },
     async remove(bucket, path) { must(await sb.storage.from(bucket).remove([path])); },
@@ -83,6 +83,9 @@ function demo() {
     errands: [["r1","u1","u3","분리수거",0,null,null], ["r2","u2",null,"택배 찾아오기",-1,null,null], ["r3","u3","u1","학원비 결제",3,null,null], ["r4","u1","u4","신발 정리",null,"u4",1]]
       .concat([["t1","u3","u1","우산 챙기기",0,null,null], ["t2","u1","u3","수학 숙제",0,null,null], ["t3","u1","u1","약 먹기",0,"u1",1], ["t4","u2","u1","관리비 확인",-1,null,null], ["t5","u3","u2","준비물 사 오기",0,null,null]])
       .map(([id, author, target, title, n, taker, done]) => ({ must: id[0] === "t", id, author, target, title, due: n == null ? null : new Date(Date.now() + 9 * 3600e3 + n * 864e5).toISOString().slice(0, 10), taker, done_at: done ? now() : null, thanked_at: null, created_at: now() })),
+    points: [["u3",3,"동생 돌보기"],["u3",2,"설거지"],["u3",-2,"약속 안 지킴"],["u3",9,"시험 준비 열심히"],["u4",4,"장난감 정리"]].map(([child, delta, reason], i) => ({ id: "pt" + i, child, delta, reason, by_member: "u1", errand_id: null, created_at: new Date(Date.now() - (6 - i) * 36e5).toISOString() })).reverse(),
+    point_presets: [["동생 돌보기",3],["설거지",2],["약속 안 지킴",-2]].map(([label, delta], i) => ({ id: "pp" + i, label, delta })),
+    point_settings: [{ one: 1, share: false }],
     diary: [], diary_keys: [], push_subs: [],
   };
   const match = (r, eq) => Object.keys(eq).every(k => r[k] === eq[k]);
@@ -99,7 +102,7 @@ function demo() {
     if (t === "allowance") Object.assign(r, { status: "wait", paid: 0, comment: "" });
     return r;
   };
-  const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"], event_exceptions: ["event_id","day"] };
+  const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"], event_exceptions: ["event_id","day"], point_settings: ["one"] };
   // 예시 사진: 사진처럼 보이도록 그때그때 그린다 (화면 확인용)
   const draw = paint => {
     const c = document.createElement("canvas"); c.width = c.height = 600;
@@ -138,6 +141,7 @@ function demo() {
       if (t === "posts") rows = rows.filter(seen).sort((a, b) => b.created_at.localeCompare(a.created_at));
       if (t === "replies" || t === "hearts") rows = rows.filter(r => T.posts.some(p => p.id === r.post_id && seen(p)));
       if (t === "allowance") rows = rows.filter(r => r.child === me || r.parent === me || r.open);
+      if (t === "points") rows = rows.filter(r => r.child === me || T.members.find(m => m.id === me).role === "parent" || T.point_settings[0].share);
       if (t === "answers") rows = rows.filter(r => r.member === me || T.answers.some(a => a.day === r.day && a.member === me));
       return structuredClone(rows);
     },
@@ -151,6 +155,14 @@ function demo() {
     async del(t, eq) { T[t] = T[t].filter(r => !match(r, eq)); },
     async rpc(f, a) {
       if (f === "answer_count") return T.answers.filter(x => x.day === a.p_day).length;
+      const addPoint = o => { const r = { id: id(), errand_id: null, created_at: now(), ...o }; T.points.unshift(r); return r.id; };
+      const balance = c => T.points.filter(x => x.child === c).reduce((n, x) => n + x.delta, 0);
+      if (f === "give_points") {
+        if (a.p_errand && T.points.some(x => x.errand_id === a.p_errand)) return "given";
+        const d = Math.max(a.p_delta, -balance(a.p_child));
+        return d ? addPoint({ child: a.p_child, delta: d, reason: a.p_reason, by_member: me, errand_id: a.p_errand || null }) : "zero";
+      }
+      if (f === "decide_allowance") { const r = T.allowance.find(x => x.id === a.p_id), used = (a.p_status === "ok" ? r.amount : a.p_status === "part" ? a.p_paid : 0) / 100; if (r.points && used) addPoint({ child: r.child, delta: -used, reason: "용돈으로 바꿈", by_member: me }); }
       if (f === "decide_allowance") Object.assign(T.allowance.find(x => x.id === a.p_id), { status: a.p_status, comment: a.p_comment, decided_at: now(), paid: a.p_status === "ok" ? T.allowance.find(x => x.id === a.p_id).amount : a.p_status === "part" ? a.p_paid : 0 });
       if (f === "pending_letters") return T.posts.filter(p => p.kind === "capsule" && p.target === me && new Date(p.visible_at) > new Date()).map(p => ({ id: p.id, open_day: new Date(Date.parse(p.visible_at) + 9 * 3600e3).toISOString().slice(0, 10) }));
       if (f === "errand_act") {

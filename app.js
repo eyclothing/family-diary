@@ -206,11 +206,12 @@ const nameList = ids => ids.map(i => who(i).name).join("·");
 const won = n => n.toLocaleString("ko-KR") + "원";
 
 /* ───── 가족 공유칸 ───── */
-const SUB = [["all","전체"],["wish","소원"],["hurt","서운한 거"],["thanks","고마운 거"],["question","질문"],["errand","부탁"],["money","용돈"],["coupon","쿠폰"]];
+const SUB = [["all","전체"],["wish","소원"],["hurt","서운한 거"],["thanks","고마운 거"],["question","질문"],["errand","부탁"],["money","용돈"],["point","포인트"],["coupon","쿠폰"]];
 async function familyView() {
   const top = [h("h1", {}, "가족 공유칸"), h("div", { class: "row" }, SUB.map(([v, t]) => btn(t, () => { filter = v; render(); }, "chip" + (filter === v ? " on" : "")))),
     btn("💌 날짜 정해 편지 쓰기", () => { go("memory"); setTimeout(() => document.getElementById("letter-form")?.scrollIntoView({ block: "start" }), 300); }, "btn ghost")];
   if (filter === "errand") return [...top, ...(await errandView())];
+  if (filter === "point") return [...top, ...(await pointView())];
   if (filter === "money") return [...top, ...(await moneyView())];
   if (filter === "coupon") return [...top, ...(await couponView())];
   const [posts, replies, hearts] = await Promise.all([DB.list("posts"), DB.list("replies"), DB.list("hearts")]);
@@ -331,6 +332,11 @@ async function moneyView() {
     const part = h("input", { type: "number", inputmode: "numeric", min: 0, max: r.amount, placeholder: "일부 수락 금액" });
     const decide = async status => {
       if (status === "part" && !(Number(part.value) > 0 && Number(part.value) < r.amount)) return toast("일부 금액을 요청보다 작게 적어 주세요.");
+      if (r.points && status !== "no") {
+        const pay = status === "ok" ? r.amount : Math.floor(Number(part.value));
+        if (pay % 100) return toast("포인트 용돈은 100원 단위로 적어 주세요.");
+        if (pay / 100 > balanceOf(await pointList() || [], r.child)) return toast("지금 남은 포인트가 모자라요.");
+      }
       await DB.rpc("decide_allowance", { p_id: r.id, p_status: status, p_paid: Math.floor(Number(part.value) || 0), p_comment: note.value.trim() }); render();
     };
     return card("wait", head(tag(r.child) + " → " + tag(r.parent), won(r.amount)), h("div", { class: "body" }, "사유: " + r.reason),
@@ -348,15 +354,108 @@ async function moneyView() {
   return [h("p", { class: "muted" }, "기록만 남겨요. 앱에서 돈이 오가지 않아요."), form, pending, history];
 }
 
+/* ───── 칭찬 포인트 (1점 = 100원, 점수는 엄마·아빠만) ───── */
+// 서버 준비 전이면 null
+const pointList = () => DB.list("points").catch(() => null);
+const balanceOf = (pts, child) => pts.reduce((n, p) => n + (p.child === child ? p.delta : 0), 0);
+const kids = () => members.filter(m => m.role === "child");
+const isParent = () => who(me).role === "parent";
+const signed = n => (n > 0 ? "+" : "−") + Math.abs(n);
+async function givePoints(child, delta, reason, errand) {
+  const got = await DB.rpc("give_points", { p_child: child, p_delta: delta, p_reason: reason, p_errand: errand || null });
+  if (got === "zero") toast("지금 0점이라 더 빼지 않아요.");
+  else if (got === "given") toast("이미 포인트를 줬어요.");
+  else if (got === "no") toast("점수를 넣지 못했어요.");
+  else { DB.ping({ point: got }); toast(delta > 0 ? "칭찬 포인트를 줬어요 🌟" : "기록했어요."); return true; }
+  return false;
+}
+// 끝낸 할 일에 부모가 한 번에 점수 주기
+const pointChips = r => isParent() && r.done_at && !r.pointed && who(r.taker).role === "child"
+  ? [1, 2, 3].map(n => btn("🌟 +" + n, async () => { await givePoints(r.taker, n, r.title.slice(0, 60), r.id); render(); }, "chip")) : [];
+const pointRows = list => list.length ? list.slice(0, 20).map(p => h("div", { class: "who point" }, h("span", {}, key(new Date(p.created_at)).slice(5).replace("-", "/") + " " + p.reason), h("b", { class: p.delta > 0 ? "plus" : "minus" }, signed(p.delta))))
+  : h("p", { class: "muted" }, "아직 기록이 없어요");
+function homePoints(pts) {
+  if (!pts) return null;
+  const list = isParent() ? kids() : [who(me)];
+  if (!list.length) return null;
+  const el = card("sched", h("div", { class: "who" }, h("b", {}, "🌟 칭찬 포인트"), h("span", {}, isParent() ? "점수 주기 ›" : "더 보기 ›")),
+    list.map(m => { const n = balanceOf(pts, m.id); return h("div", { class: "big" }, isParent() ? tag(m.id) : "내 포인트", " ", h("b", {}, n + "점"), " = " + won(n * 100)); }));
+  el.setAttribute("role", "button"); el.tabIndex = 0;
+  el.onclick = () => go("family", "point");
+  el.onkeydown = e => { if (e.key === "Enter") go("family", "point"); };
+  return el;
+}
+let pointKid = null;
+async function pointView() {
+  const pts = await pointList();
+  if (!pts) return [h("p", { class: "muted" }, "아직 준비 전이에요.")];
+  const [presets, settings, money] = await Promise.all([DB.list("point_presets"), DB.list("point_settings"), DB.list("allowance")]);
+  const share = !!settings[0]?.share;
+  return isParent() ? parentPoints(pts, presets, share) : childPoints(pts, money, share);
+}
+function parentPoints(pts, presets, share) {
+  if (!kids().length) return [h("p", { class: "muted" }, "자녀가 가입하면 여기서 점수를 줄 수 있어요.")];
+  if (!kids().some(m => m.id === pointKid)) pointKid = kids()[0].id;
+  let sign = 1;
+  const amount = h("input", { type: "number", inputmode: "numeric", min: 1, max: 100, placeholder: "점수" });
+  const reason = kept(h("input", { placeholder: "이유 한 줄 (꼭 적어요)", maxlength: 60 }), "point-reason");
+  const kind = choice([[1, "😊 착한 일 (+)"], [-1, "😢 아쉬운 일 (−)"]], 1, v => sign = v);
+  const quick = h("div", { class: "row" }, presets.map(p => btn(p.label + " " + signed(p.delta), () => {
+    sign = Math.sign(p.delta); [...kind.children].forEach((c, i) => c.classList.toggle("on", i === (sign > 0 ? 0 : 1)));
+    amount.value = Math.abs(p.delta); reason.value = p.label; reason.dispatchEvent(new Event("input"));
+  }, "chip")));
+  const label = h("input", { placeholder: "새 버튼 이름", maxlength: 30 }), delta = h("input", { type: "number", min: -100, max: 100, placeholder: "점수 (빼기는 -2)" });
+  const open = h("input", { type: "checkbox", class: "check" }); open.checked = share;
+  open.onchange = run(async () => { await DB.put("point_settings", { one: 1, share: open.checked }); toast(open.checked ? "이제 아이들끼리 서로 볼 수 있어요." : "이제 자기 것만 보여요."); });
+  return [card("", head("점수 주기"), choice(kids().map(m => [m.id, tag(m.id) + " " + balanceOf(pts, m.id) + "점"]), pointKid, v => { pointKid = v; render(); }),
+      quick, kind, amount, reason, btn("주기", async () => {
+        const n = Math.floor(Number(amount.value));
+        if (!(n >= 1 && n <= 100)) return toast("점수는 1~100으로 적어 주세요.");
+        if (!reason.value.trim()) return toast("이유를 적어 주세요.");
+        if (await givePoints(pointKid, sign * n, reason.value.trim())) reason.done();
+        render();
+      })),
+    card("", head(tag(pointKid) + " 기록", balanceOf(pts, pointKid) + "점 = " + won(balanceOf(pts, pointKid) * 100)), pointRows(pts.filter(p => p.child === pointKid))),
+    card("", head("빠른 버튼 고치기"), presets.map(p => h("div", { class: "who" }, h("span", {}, p.label + " " + signed(p.delta)), confirmBtn("지우기", async () => { await DB.del("point_presets", { id: p.id }); render(); }))),
+      label, delta, btn("버튼 추가", async () => {
+        const n = Math.floor(Number(delta.value));
+        if (!label.value.trim() || !n || Math.abs(n) > 100) return toast("이름과 점수(-100~100)를 적어 주세요.");
+        await DB.add("point_presets", { label: label.value.trim(), delta: n }); render();
+      }, "btn ghost")),
+    card("", head("설정"), h("label", { class: "muted" }, open, " 아이들끼리 서로의 점수·기록 보기 (기본: 안 보임)"))];
+}
+function childPoints(pts, money, share) {
+  const bal = balanceOf(pts, me), waiting = money.filter(r => r.child === me && r.points && r.status === "wait");
+  const free = bal - waiting.reduce((n, r) => n + r.points, 0);
+  const parents = others().filter(m => m.role === "parent");
+  const amount = h("input", { type: "number", inputmode: "numeric", min: 1, max: Math.max(free, 0), value: free > 0 ? free : "", "aria-label": "바꿀 점수" });
+  const to = choice(parents.map(m => [m.id, tag(m.id)]), parents[0]?.id);
+  return [card("", h("div", { class: "big" }, "내 포인트 ", h("b", {}, bal + "점"), " = " + won(bal * 100)),
+      waiting.map(r => h("p", { class: "muted" }, r.points + "점을 바꿔 달라고 요청했어요. 답을 기다려요.")),
+      free > 0 && parents.length ? [h("label", { class: "file" }, "바꿀 점수", amount), to, btn("용돈으로 바꿔 주세요", async () => {
+        const n = Math.floor(Number(amount.value));
+        if (!(n >= 1 && n <= free)) return toast(free + "점까지 바꿀 수 있어요.");
+        await DB.add("allowance", { parent: to.get(), points: n, amount: n * 100, reason: "칭찬 포인트 " + n + "점을 용돈으로", open: false });
+        toast("요청했어요 💛"); render();
+      })] : h("p", { class: "muted" }, "착한 일을 하면 점수가 쌓여요 🌱"),
+      h("p", { class: "muted" }, "기록만 남겨요. 앱에서 돈이 오가지 않아요.")),
+    card("", head("내 기록"), pointRows(pts.filter(p => p.child === me))),
+    share ? kids().filter(m => m.id !== me).map(m => card("", head(tag(m.id), balanceOf(pts, m.id) + "점"), pointRows(pts.filter(p => p.child === m.id)))) : null];
+}
+
 /* ───── 부탁할 일 ───── */
-const errandList = () => DB.list("errands").catch(() => []);
+const errandList = async () => {
+  const [rows, pts] = await Promise.all([DB.list("errands").catch(() => []), pointList()]);
+  for (const r of rows) r.pointed = !pts || pts.some(p => p.errand_id === r.id);
+  return rows;
+};
 const byDue = (a, b) => (a.due || "9999").localeCompare(b.due || "9999") || a.created_at.localeCompare(b.created_at);
 const overdue = r => !r.done_at && r.due && r.due < today();
 const forMe = r => r.author !== me && (r.taker ? r.taker === me : !r.target || r.target === me);
 const dueText = r => !r.due ? "" : r.due === today() ? "오늘까지" : md(r.due) + "까지";
 async function errandAct(r, act, msg) {
   if (await DB.rpc("errand_act", { p_id: r.id, p_act: act }) !== "ok") toast("이미 바뀐 부탁이에요.");
-  else { if (act === "done") DB.ping(r.id); toast(msg); }
+  else { if (act === "done") DB.ping({ errand: r.id }); toast(msg); }
   render();
 }
 let editingErrand = null, errandKind = "ask";
@@ -368,6 +467,7 @@ function mustRow(r, full) {
   box.onchange = run(() => errandAct(r, box.checked ? "done" : "undo", box.checked ? (r.author === me ? "잘했어요!" : "잘했어요! 지정한 사람에게 알려요.") : "다시 할 일로 돌렸어요."));
   return h("div", { class: "must" + (r.done_at ? " done" : "") },
     h("label", {}, box, h("span", {}, h("b", {}, r.title), r.author === r.target ? null : h("small", {}, "지정: " + who(r.author).name))),
+    pointChips(r).length ? h("div", { class: "row" }, pointChips(r)) : null,
     full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"), confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); })) : null);
 }
 const mustByPerson = (rows, full) => [...members].sort((a, b) => (b.id === me) - (a.id === me)).map(m => {
@@ -392,6 +492,7 @@ function errandRow(r, full) {
   if (full && r.done_at && mine && r.taker) actions.push(btn("🎟️ 쿠폰 선물", () => { draft = { kind: "coupon", to: r.taker, title: (r.title + " 고마워 쿠폰").slice(0, 40) }; go("family", "coupon"); }, "chip"));
   if (full && mine) actions.push(r.done_at ? null : btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"),
     confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); }));
+  actions.push(...pointChips(r));
   return h("div", { class: "errand" + (r.done_at ? " done" : "") },
     h("div", { class: "who" }, h("b", {}, overdue(r) ? h("i", { class: "dot", "aria-label": "마감 지남" }) : null, r.title), h("span", {}, dueText(r))),
     h("small", {}, who(r.author).name + " → " + (doer ? who(doer).name : "누구든") + (r.done_at ? " · 완료 ✅" + (r.thanked_at ? " · 고마워 💗" : "") : r.taker ? " · 하는 중" : "")),
@@ -661,7 +762,7 @@ const todayQuestion = () => QUESTIONS[Math.floor(Date.parse(today()) / 864e5) % 
 
 async function homeView() {
   const t = today();
-  const errands = await errandList();
+  const errands = await errandList(), points = await pointList();
   const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([schedule(), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
   const photos = posts.filter(p => p.photo && arrived(p));
   const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
@@ -702,7 +803,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), letters, album, homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), letters, album, homePoints(points), homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
@@ -876,7 +977,7 @@ async function memoryView() {
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
     card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(), DB.demo ? null : keyForm(),
       btn("기록 보관용 파일 받기", async () => {
-        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands"]) data[t] = await DB.list(t).catch(() => []);
+        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands","points","point_presets","point_settings"]) data[t] = await DB.list(t).catch(() => []);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
       }, "btn ghost"),
       DB.demo ? null : btn("로그아웃", async () => {
