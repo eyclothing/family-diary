@@ -372,8 +372,64 @@ async function givePoints(child, delta, reason, errand) {
 // 끝낸 할 일에 부모가 한 번에 점수 주기
 const pointChips = r => isParent() && r.done_at && !r.pointed && who(r.taker).role === "child"
   ? [1, 2, 3].map(n => btn("🌟 +" + n, async () => { await givePoints(r.taker, n, r.title.slice(0, 60), r.id); render(); }, "chip")) : [];
-const pointRows = list => list.length ? list.slice(0, 20).map(p => h("div", { class: "who point" }, h("span", {}, key(new Date(p.created_at)).slice(5).replace("-", "/") + " " + p.reason), h("b", { class: p.delta > 0 ? "plus" : "minus" }, signed(p.delta))))
-  : h("p", { class: "muted" }, "아직 기록이 없어요");
+// 용돈으로 바꾼 기록은 용돈 요청 쪽 일이라 여기서 고치지 않음
+// 서로 선물한 기록도 고치지 않음
+const fromAllowance = p => p.allowance_id || p.peer || p.reason === "용돈으로 바꿈";
+const pointText = p => p.peer ? "🎁 " + who(p.peer).name + (p.delta > 0 ? "의 선물: " : "에게 선물: ") + p.reason : p.reason;
+// 서버 준비 전이면 null
+const requestList = () => DB.list("point_requests").catch(() => null);
+// 부모가 보는 요청 한 줄: 점수를 고쳐서 승인하거나 거절
+function requestRow(r) {
+  const n = h("input", { type: "number", inputmode: "numeric", min: 1, max: 100, value: r.points, "aria-label": "줄 점수" });
+  const decide = async ok => {
+    const v = Math.floor(Number(n.value));
+    if (ok && !(v >= 1 && v <= 100)) return toast("점수는 1~100으로 적어 주세요.");
+    const got = await DB.rpc("decide_point_request", { p_id: r.id, p_ok: ok, p_points: ok ? v : 0 });
+    if (got === "no") toast("이미 처리했거나 처리할 수 없어요.");
+    else { if (ok) DB.ping({ point: got }); toast(ok ? "승인했어요 🌟" : "거절했어요."); }
+    render();
+  };
+  return h("div", { class: "request" }, h("div", {}, tag(r.child), " ", h("b", {}, r.reason), " +" + r.points),
+    h("div", { class: "row" }, n, btn("승인", () => decide(true), "chip"), btn("거절", () => decide(false), "chip")));
+}
+function homeRequests(reqs) {
+  const wait = isParent() ? (reqs || []).filter(r => r.status === "wait") : [];
+  return wait.length ? card("sched", h("b", {}, "🙋 포인트 요청"), wait.map(requestRow)) : null;
+}
+function pointRow(p, edit) {
+  const row = h("div", { class: "who point" }, h("span", {}, key(new Date(p.created_at)).slice(5).replace("-", "/") + " " + pointText(p)), h("b", { class: p.delta > 0 ? "plus" : "minus" }, signed(p.delta) + (edit && !fromAllowance(p) ? " ›" : "")));
+  if (edit && !fromAllowance(p)) {
+    row.setAttribute("role", "button"); row.tabIndex = 0;
+    row.onclick = () => pointSheet(p);
+    row.onkeydown = ev => { if (ev.key === "Enter") pointSheet(p); };
+  }
+  return row;
+}
+const pointRows = (list, edit) => list.length ? list.slice(0, 20).map(p => pointRow(p, edit)) : h("p", { class: "muted" }, "아직 기록이 없어요");
+// 부모가 기록을 누르면: 고치기 / 취소
+function pointSheet(p) {
+  const close = () => box.remove();
+  let sign = Math.sign(p.delta);
+  const kind = choice([[1, "😊 착한 일 (+)"], [-1, "😢 아쉬운 일 (−)"]], sign, v => sign = v);
+  const amount = h("input", { type: "number", inputmode: "numeric", min: 1, max: 100, value: Math.abs(p.delta), "aria-label": "점수" });
+  const reason = h("input", { maxlength: 60, value: p.reason, "aria-label": "이유" });
+  const send = async (delta, why, ok) => {
+    const got = await DB.rpc("change_points", { p_id: p.id, p_delta: delta, p_reason: why });
+    if (got === "low") return toast("그러면 점수가 0점 아래로 내려가서 안 돼요.");
+    close(); toast(got === "ok" ? ok : "고치지 못했어요."); render();
+  };
+  const box = h("div", { class: "sheet", role: "dialog" }, h("div", { class: "card" }, h("b", {}, tag(p.child) + " 점수 기록"), kind, amount, reason,
+    btn("고쳐서 저장", async () => {
+      const n = Math.floor(Number(amount.value));
+      if (!(n >= 1 && n <= 100)) return toast("점수는 1~100으로 적어 주세요.");
+      if (!reason.value.trim()) return toast("이유를 적어 주세요.");
+      await send(sign * n, reason.value.trim(), "고쳤어요.");
+    }),
+    confirmBtn("이 기록 취소 (지우기)", () => send(null, null, "기록을 취소했어요."), "한 번 더 누르면 취소돼요"),
+    btn("닫기", close, "btn ghost")));
+  box.onclick = ev => { if (ev.target === box) close(); };
+  document.body.append(box);
+}
 function homePoints(pts) {
   if (!pts) return null;
   const list = isParent() ? kids() : [who(me)];
@@ -391,7 +447,8 @@ async function pointView() {
   if (!pts) return [h("p", { class: "muted" }, "아직 준비 전이에요.")];
   const [presets, settings, money] = await Promise.all([DB.list("point_presets"), DB.list("point_settings"), DB.list("allowance")]);
   const share = !!settings[0]?.share;
-  return isParent() ? parentPoints(pts, presets, share) : childPoints(pts, money, share);
+  const reqs = await requestList();
+  return isParent() ? [homeRequests(reqs), ...parentPoints(pts, presets, share)] : childPoints(pts, money, share, presets, reqs);
 }
 function parentPoints(pts, presets, share) {
   if (!kids().length) return [h("p", { class: "muted" }, "자녀가 가입하면 여기서 점수를 줄 수 있어요.")];
@@ -415,7 +472,7 @@ function parentPoints(pts, presets, share) {
         if (await givePoints(pointKid, sign * n, reason.value.trim())) reason.done();
         render();
       })),
-    card("", head(tag(pointKid) + " 기록", balanceOf(pts, pointKid) + "점 = " + won(balanceOf(pts, pointKid) * 100)), pointRows(pts.filter(p => p.child === pointKid))),
+    card("", head(tag(pointKid) + " 기록", balanceOf(pts, pointKid) + "점 = " + won(balanceOf(pts, pointKid) * 100)), pointRows(pts.filter(p => p.child === pointKid), true), h("p", { class: "muted" }, "기록을 누르면 고치거나 취소할 수 있어요.")),
     card("", head("빠른 버튼 고치기"), presets.map(p => h("div", { class: "who" }, h("span", {}, p.label + " " + signed(p.delta)), confirmBtn("지우기", async () => { await DB.del("point_presets", { id: p.id }); render(); }))),
       label, delta, btn("버튼 추가", async () => {
         const n = Math.floor(Number(delta.value));
@@ -424,7 +481,44 @@ function parentPoints(pts, presets, share) {
       }, "btn ghost")),
     card("", head("설정"), h("label", { class: "muted" }, open, " 아이들끼리 서로의 점수·기록 보기 (기본: 안 보임)"))];
 }
-function childPoints(pts, money, share) {
+// 자녀: 부모에게 점수 요청
+function askCard(presets, reqs) {
+  const reason = kept(h("input", { placeholder: "예: 설거지 했어요", maxlength: 60, "aria-label": "요청 이유" }), "ask-reason");
+  const n = h("input", { type: "number", inputmode: "numeric", min: 1, max: 10, placeholder: "점수 (1~10)", "aria-label": "요청 점수" });
+  const quick = presets.filter(p => p.delta > 0 && p.delta <= 10).map(p => btn(p.label + " +" + p.delta, () => { reason.value = p.label; n.value = p.delta; reason.dispatchEvent(new Event("input")); }, "chip"));
+  const state = { wait: "기다리는 중", ok: "승인 ✅", no: "이번엔 안 됐어요" };
+  return card("", head("포인트 요청하기"), h("div", { class: "row" }, quick), reason, n,
+    btn("부모님께 요청하기", async () => {
+      const v = Math.floor(Number(n.value));
+      if (!(v >= 1 && v <= 10)) return toast("한 번에 1~10점까지 요청할 수 있어요.");
+      if (!reason.value.trim()) return toast("무엇을 했는지 적어 주세요.");
+      await DB.add("point_requests", { points: v, reason: reason.value.trim() });
+      const mine = (await DB.list("point_requests")).find(r => r.child === me && r.status === "wait" && !r.notified_at);
+      if (mine) DB.ping({ request: mine.id });
+      reason.done(); toast("요청했어요 🙋"); render();
+    }),
+    reqs.filter(r => r.child === me).slice(0, 5).map(r => h("div", { class: "who point" }, h("span", {}, r.reason + " +" + r.points), h("small", {}, state[r.status] + (r.status === "ok" && r.paid !== r.points ? " (" + r.paid + "점)" : "")))));
+}
+// 자녀끼리: 내 점수에서 떼어 주기
+function giftCard(free) {
+  const friends = kids().filter(m => m.id !== me);
+  if (!friends.length) return null;
+  const to = choice(friends.map(m => [m.id, tag(m.id)]), friends[0].id);
+  const n = h("input", { type: "number", inputmode: "numeric", min: 1, max: 50, placeholder: "점수 (1~50)", "aria-label": "선물 점수" });
+  const reason = kept(h("input", { placeholder: "한마디 (꼭 적어요)", maxlength: 60, "aria-label": "선물 한마디" }), "gift-reason");
+  return card("", head("포인트 선물하기", "줄 수 있는 점수 " + Math.max(free, 0) + "점"), to, n, reason,
+    btn("🎁 선물하기", async () => {
+      const v = Math.floor(Number(n.value));
+      if (!(v >= 1 && v <= 50)) return toast("한 번에 1~50점까지 줄 수 있어요.");
+      if (v > free) return toast("가진 점수보다 많이는 줄 수 없어요.");
+      if (!reason.value.trim()) return toast("한마디를 적어 주세요.");
+      const got = await DB.rpc("gift_points", { p_to: to.get(), p_amount: v, p_reason: reason.value.trim() });
+      if (got === "low") return toast("가진 점수보다 많이는 줄 수 없어요.");
+      if (got === "no") return toast("선물하지 못했어요.");
+      DB.ping({ point: got }); reason.done(); toast("선물했어요 🎁"); render();
+    }));
+}
+function childPoints(pts, money, share, presets, reqs) {
   const bal = balanceOf(pts, me), waiting = money.filter(r => r.child === me && r.points && r.status === "wait");
   const free = bal - waiting.reduce((n, r) => n + r.points, 0);
   const parents = others().filter(m => m.role === "parent");
@@ -439,6 +533,7 @@ function childPoints(pts, money, share) {
         toast("요청했어요 💛"); render();
       })] : h("p", { class: "muted" }, "착한 일을 하면 점수가 쌓여요 🌱"),
       h("p", { class: "muted" }, "기록만 남겨요. 앱에서 돈이 오가지 않아요.")),
+    reqs ? askCard(presets, reqs) : null, reqs ? giftCard(free) : null,
     card("", head("내 기록"), pointRows(pts.filter(p => p.child === me))),
     share ? kids().filter(m => m.id !== me).map(m => card("", head(tag(m.id), balanceOf(pts, m.id) + "점"), pointRows(pts.filter(p => p.child === m.id)))) : null];
 }
@@ -459,6 +554,8 @@ async function errandAct(r, act, msg) {
   render();
 }
 let editingErrand = null, errandKind = "ask";
+// 지우기는 넣은 사람과 엄마·아빠만
+const delErrand = r => r.author === me || isParent() ? confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); }, "한 번 더") : null;
 // 오늘 꼭 할 일: 사람별로, 내 것 먼저. 체크는 지정받은 사람만
 function mustRow(r, full) {
   const box = h("input", { type: "checkbox", class: "check", "aria-label": r.title + " 완료" });
@@ -466,9 +563,9 @@ function mustRow(r, full) {
   box.disabled = r.target !== me || r.due !== today();
   box.onchange = run(() => errandAct(r, box.checked ? "done" : "undo", box.checked ? (r.author === me ? "잘했어요!" : "잘했어요! 지정한 사람에게 알려요.") : "다시 할 일로 돌렸어요."));
   return h("div", { class: "must" + (r.done_at ? " done" : "") },
-    h("label", {}, box, h("span", {}, h("b", {}, r.title), r.author === r.target ? null : h("small", {}, "지정: " + who(r.author).name))),
+    h("div", { class: "mustline" }, h("label", {}, box, h("span", {}, h("b", {}, r.title), r.author === r.target ? null : h("small", {}, "지정: " + who(r.author).name))), delErrand(r)),
     pointChips(r).length ? h("div", { class: "row" }, pointChips(r)) : null,
-    full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); go("family", "errand"); }, "chip"), confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); })) : null);
+    full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); go("family", "errand"); }, "chip")) : null);
 }
 const mustByPerson = (rows, full) => [...members].sort((a, b) => (b.id === me) - (a.id === me)).map(m => {
   const list = rows.filter(r => r.target === m.id);
@@ -510,8 +607,8 @@ function errandRow(r, full) {
   if (!r.done_at && forMe(r)) actions.push(r.taker ? null : btn("할게요", () => errandAct(r, "accept", "맡았어요 👍"), "chip"), btn("다 했어요", () => errandAct(r, "done", "수고했어요! 부탁한 사람에게 알려요."), "chip"));
   if (r.done_at && mine && !r.thanked_at) actions.push(btn("💗 고마워요", () => errandAct(r, "thank", "마음을 전했어요 💗"), "chip"));
   if (full && r.done_at && mine && r.taker) actions.push(btn("🎟️ 쿠폰 선물", () => { draft = { kind: "coupon", to: r.taker, title: (r.title + " 고마워 쿠폰").slice(0, 40) }; go("family", "coupon"); }, "chip"));
-  if (full && mine) actions.push(r.done_at ? null : btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"),
-    confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); }));
+  if (full && mine && !r.done_at) actions.push(btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"));
+  actions.push(delErrand(r));
   actions.push(...pointChips(r));
   return h("div", { class: "errand" + (r.done_at ? " done" : "") },
     h("div", { class: "who" }, h("b", {}, overdue(r) ? h("i", { class: "dot", "aria-label": "마감 지남" }) : null, r.title), h("span", {}, dueText(r))),
@@ -654,6 +751,7 @@ function eventSheet(e) {
         ...list.map(x => h("div", { class: "who" }, h("span", {}, md(x.day) + " " + (x.skip ? "쉼" : hm(x.at) + "로 바꿈")), btn("예외 없애기", async () => { await DB.del("event_exceptions", { event_id: e.id, day: x.day }); done("예외를 없앴어요."); }, "chip"))));
     }
     body.push(h("div", { class: "row" }, btn(e.weekly ? "루틴 고치기" : "고치기", () => { close(); editing = e.id; unsaved.delete("ev:" + e.id); go("cal"); setTimeout(() => document.getElementById("ev-form")?.scrollIntoView({ block: "start" }), 300); }, "chip"),
+      e.weekly && e.on && !e.skip ? btn(md(e.on) + " 그날만 지우기", async () => { await DB.put("event_exceptions", { event_id: e.id, day: e.on, skip: true, at: null, end_at: null }); done(md(e.on) + " 하루만 지웠어요."); }, "chip") : null,
       confirmBtn(e.weekly ? "루틴 전체 지우기" : "지우기", async () => { await DB.del("events", { id: e.id }); done("지웠어요."); }, e.weekly ? "모든 주가 지워져요. 한 번 더" : undefined)));
   }
   const box = h("div", { class: "sheet", role: "dialog" }, h("div", { class: "card" }, body, btn("닫기", close, "btn ghost")));
@@ -720,7 +818,7 @@ async function calendarView() {
   return [h("h1", {}, "가족 캘린더"),
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
-    card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요")),
+    card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요"), btn("＋ 이날 일정 추가", () => addEvent(calDay), "btn ghost")),
     card("", head(md(calDay) + " ✅ 꼭 할 일"), mustDay(events.musts, calDay, true)),
     card("", head("우리 가족 루틴"), routines.length ? routines.map(e => eventRow({ ...e, on: nextOn(e) }, daysOf(e).map(d => DOW[d]).join("·"))) : h("div", { class: "muted" }, "아직 없어요. 아래에서 '매주 반복'으로 넣어 주세요.")),
     eventForm(events, old),
@@ -794,7 +892,7 @@ const todayQuestion = () => QUESTIONS[Math.floor(Date.parse(today()) / 864e5) % 
 
 async function homeView() {
   const t = today();
-  const errands = await errandList(), points = await pointList();
+  const errands = await errandList(), points = await pointList(), requests = await requestList();
   const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([schedule(), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
   const photos = posts.filter(p => p.photo && arrived(p));
   const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
@@ -835,7 +933,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), letters, album, homePoints(points), homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), letters, album, homePoints(points), homeRequests(requests), homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
@@ -1009,7 +1107,7 @@ async function memoryView() {
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
     card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(), DB.demo ? null : keyForm(),
       btn("기록 보관용 파일 받기", async () => {
-        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands","points","point_presets","point_settings"]) data[t] = await DB.list(t).catch(() => []);
+        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands","points","point_presets","point_settings","point_requests"]) data[t] = await DB.list(t).catch(() => []);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
       }, "btn ghost"),
       DB.demo ? null : btn("로그아웃", async () => {

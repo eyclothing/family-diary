@@ -27,7 +27,7 @@ function real() {
       for (let from = 0; ; from += 1000) {
         let q = sb.from(t).select("*");
         for (const k in eq) q = q.eq(k, eq[k]);
-        if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands" || t === "points") q = q.order("created_at", { ascending: false }).order("id");
+        if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands" || t === "points" || t === "point_requests") q = q.order("created_at", { ascending: false }).order("id");
         if (t === "replies") q = q.order("created_at").order("id");
         if (t === "diary") q = q.order("day").order("member");
         if (t === "hearts") q = q.order("post_id").order("member");
@@ -86,11 +86,12 @@ function demo() {
     points: [["u3",3,"동생 돌보기"],["u3",2,"설거지"],["u3",-2,"약속 안 지킴"],["u3",9,"시험 준비 열심히"],["u4",4,"장난감 정리"]].map(([child, delta, reason], i) => ({ id: "pt" + i, child, delta, reason, by_member: "u1", errand_id: null, created_at: new Date(Date.now() - (6 - i) * 36e5).toISOString() })).reverse(),
     point_presets: [["동생 돌보기",3],["설거지",2],["약속 안 지킴",-2]].map(([label, delta], i) => ({ id: "pp" + i, label, delta })),
     point_settings: [{ one: 1, share: false }],
+    point_requests: [{ id: "rq1", child: "u3", points: 2, reason: "설거지 했어요", status: "wait", paid: 0, created_at: new Date().toISOString() }],
     diary: [], diary_keys: [], push_subs: [],
   };
   const match = (r, eq) => Object.keys(eq).every(k => r[k] === eq[k]);
   const seen = p => p.author === me || (new Date(p.visible_at) <= new Date() && (p.mode === "all" || (p.mode === "only") === p.people.includes(me)));
-  const defaults = { posts: "author", events: "author", errands: "author", allowance: "child", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
+  const defaults = { posts: "author", events: "author", errands: "author", allowance: "child", point_requests: "child", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
   const fill = (t, row) => {
     const r = { id: id(), created_at: now(), ...row };
     if (defaults[t]) r[defaults[t]] ??= me;
@@ -141,6 +142,7 @@ function demo() {
       if (t === "posts") rows = rows.filter(seen).sort((a, b) => b.created_at.localeCompare(a.created_at));
       if (t === "replies" || t === "hearts") rows = rows.filter(r => T.posts.some(p => p.id === r.post_id && seen(p)));
       if (t === "allowance") rows = rows.filter(r => r.child === me || r.parent === me || r.open);
+      if (t === "point_requests") rows = rows.filter(r => r.child === me || T.members.find(m => m.id === me).role === "parent").map(r => ({ status: "wait", paid: 0, ...r }));
       if (t === "points") rows = rows.filter(r => r.child === me || T.members.find(m => m.id === me).role === "parent" || T.point_settings[0].share);
       if (t === "answers") rows = rows.filter(r => r.member === me || T.answers.some(a => a.day === r.day && a.member === me));
       return structuredClone(rows);
@@ -157,12 +159,31 @@ function demo() {
       if (f === "answer_count") return T.answers.filter(x => x.day === a.p_day).length;
       const addPoint = o => { const r = { id: id(), errand_id: null, created_at: now(), ...o }; T.points.unshift(r); return r.id; };
       const balance = c => T.points.filter(x => x.child === c).reduce((n, x) => n + x.delta, 0);
+      if (f === "change_points") {
+        const r = T.points.find(x => x.id === a.p_id);
+        if (!r || r.allowance_id || r.peer) return "no";
+        if (balance(r.child) - r.delta + (a.p_delta || 0) < 0) return "low";
+        if (a.p_delta === null) T.points = T.points.filter(x => x !== r); else Object.assign(r, { delta: a.p_delta, reason: a.p_reason });
+        return "ok";
+      }
+      if (f === "gift_points") {
+        const free = balance(me) - T.allowance.filter(x => x.child === me && x.points && x.status === "wait").reduce((n, x) => n + x.points, 0);
+        if (a.p_amount > free) return "low";
+        addPoint({ child: me, delta: -a.p_amount, reason: a.p_reason, peer: a.p_to, by_member: me });
+        return addPoint({ child: a.p_to, delta: a.p_amount, reason: a.p_reason, peer: me, by_member: me });
+      }
+      if (f === "decide_point_request") {
+        const r = T.point_requests.find(x => x.id === a.p_id);
+        if (!r || (r.status || "wait") !== "wait") return "no";
+        Object.assign(r, { status: a.p_ok ? "ok" : "no", paid: a.p_ok ? a.p_points : 0 });
+        return a.p_ok ? addPoint({ child: r.child, delta: a.p_points, reason: r.reason, by_member: me }) : "rejected";
+      }
       if (f === "give_points") {
         if (a.p_errand && T.points.some(x => x.errand_id === a.p_errand)) return "given";
         const d = Math.max(a.p_delta, -balance(a.p_child));
         return d ? addPoint({ child: a.p_child, delta: d, reason: a.p_reason, by_member: me, errand_id: a.p_errand || null }) : "zero";
       }
-      if (f === "decide_allowance") { const r = T.allowance.find(x => x.id === a.p_id), used = (a.p_status === "ok" ? r.amount : a.p_status === "part" ? a.p_paid : 0) / 100; if (r.points && used) addPoint({ child: r.child, delta: -used, reason: "용돈으로 바꿈", by_member: me }); }
+      if (f === "decide_allowance") { const r = T.allowance.find(x => x.id === a.p_id), used = (a.p_status === "ok" ? r.amount : a.p_status === "part" ? a.p_paid : 0) / 100; if (r.points && used) addPoint({ child: r.child, delta: -used, reason: "용돈으로 바꿈", by_member: me, allowance_id: r.id }); }
       if (f === "decide_allowance") Object.assign(T.allowance.find(x => x.id === a.p_id), { status: a.p_status, comment: a.p_comment, decided_at: now(), paid: a.p_status === "ok" ? T.allowance.find(x => x.id === a.p_id).amount : a.p_status === "part" ? a.p_paid : 0 });
       if (f === "pending_letters") return T.posts.filter(p => p.kind === "capsule" && p.target === me && new Date(p.visible_at) > new Date()).map(p => ({ id: p.id, open_day: new Date(Date.parse(p.visible_at) + 9 * 3600e3).toISOString().slice(0, 10) }));
       if (f === "errand_act") {
