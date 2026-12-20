@@ -808,25 +808,27 @@ function eventForm(events, old) {
     }),
     cur ? btn("그만두기", () => { editing = null; title.done(); render(); }, "btn ghost") : null));
 }
-// 요일별 루틴 표: 월~일 7칸, 끝난 루틴은 뺌. 누르면 다음번 그 요일의 고치기 창
-function routineTable(events) {
-  const t = today(), list = events.filter(e => e.weekly && (!e.until || e.until >= t)).sort((a, b) => (a.at || "").localeCompare(b.at || ""));
-  const column = d => {
-    const items = list.filter(e => daysOf(e).includes(d)).map(e => {
-      let k = e.day > t ? e.day : t;
-      while (dowOf(k) !== d) k = addDays(k, 1);
-      if (e.until && k > e.until) return null;
-      const names = e.people.length ? nameList(e.people) : "모두";
-      const item = btn("", () => eventSheet(onDay(events, k).find(x => x.id === e.id)), "item");
-      item.style.borderTopColor = dot(e);
-      item.setAttribute("aria-label", DOW[d] + " " + (hm(e.at) || "종일") + " " + e.title + " · " + names);
-      item.append(h("b", {}, e.title), h("small", {}, names));
-      return item;
-    });
-    return h("div", { class: "col" + (d === dowOf(t) ? " now" : "") }, h("strong", {}, DOW[d]), items);
+// 이번 주 일정·루틴 표: 월~금 5칸 + 주말 한 줄. 주말에는 표가 다음 주, 주말 줄은 이번 주말
+function weekTable(events) {
+  const t = today(), off = dowOf(t) === 0 || dowOf(t) === 6, thisMon = addDays(t, -((dowOf(t) + 6) % 7));
+  const mon = off ? addDays(thisMon, 7) : thisMon;
+  const days = [0, 1, 2, 3, 4].map(i => addDays(mon, i));
+  const weekend = [5, 6].map(i => addDays(off ? thisMon : mon, i)).filter(k => !off || k >= t);
+  const short = k => +k.slice(5, 7) + "/" + +k.slice(8);
+  const list = k => onDay(events, k).filter(e => !e.errand);
+  const item = (e, k, inline) => {
+    const time = (inline ? DOW[dowOf(k)] + " " : "") + (hm(e.at) || "종일"), names = e.people.length ? nameList(e.people) : "모두";
+    const el = e.id ? btn("", () => eventSheet(e), "item") : h("div", { class: "item" });
+    if (e.skip) el.classList.add("skip");
+    el.style.borderTopColor = dot(e);
+    el.setAttribute("aria-label", md(k) + " " + time + " " + e.title + " · " + names + (e.weekly ? " 루틴" : ""));
+    el.append(h("small", {}, time + (e.weekly ? " 🔁" : "")), h("b", {}, e.title), h("small", {}, names));
+    return el;
   };
-  return card("", head("🔁 요일별 루틴"), h("div", { class: "rt" }, [1, 2, 3, 4, 5, 6, 0].map(column)),
-    list.length ? null : h("div", { class: "muted" }, "아직 없어요. '매주 반복'으로 넣어 주세요."));
+  const ends = weekend.flatMap(k => list(k).map(e => item(e, k, true)));
+  return card("", head("📅 이번 주 일정·루틴", short(days[0]) + "~" + short(days[4])),
+    h("div", { class: "rt" }, days.map(k => h("div", { class: "col" + (k === t ? " now" : "") }, h("strong", {}, DOW[dowOf(k)], h("small", {}, String(+k.slice(8)))), list(k).map(e => item(e, k))))),
+    h("div", { class: "rtend" + (off ? " now" : "") }, h("strong", {}, "주말 " + weekend.map(short).join("·")), ends.length ? ends : h("span", { class: "muted" }, "일정이 없어요")));
 }
 
 async function calendarView() {
@@ -839,7 +841,7 @@ async function calendarView() {
   return [h("h1", {}, "가족 캘린더"),
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
-    routineTable(events),
+    weekTable(events),
     card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요"), btn("＋ 이날 일정 추가", () => addEvent(calDay), "btn ghost")),
     card("", head(md(calDay) + " ✅ 꼭 할 일"), mustDay(events.musts, calDay, true)),
     eventForm(events, old),
