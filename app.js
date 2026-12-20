@@ -474,6 +474,9 @@ const mustByPerson = (rows, full) => [...members].sort((a, b) => (b.id === me) -
   const list = rows.filter(r => r.target === m.id);
   return list.length ? h("div", { class: "person" }, h("div", { class: "sub" }, tag(m.id) + (m.id === me ? " (나)" : "")), list.map(r => mustRow(r, full))) : null;
 });
+// 꼭 할 일은 여러 명을 고를 수 있고, 사람마다 따로 생겨 각자 체크
+const mustPicker = () => picker([{ id: me, emoji: "🙋", name: "나" }, ...others()], [me]);
+const addMust = async (title, people, due) => { for (const target of people) await DB.add("errands", { title, target, due, must: true }); };
 const hasMust = (events, k) => !!events.musts?.some(r => r.due === k);
 // 달력에서 고른 날의 꼭 할 일: 목록 + 미리 적기 (지난 날은 보기만)
 function mustDay(rows, day, full) {
@@ -481,10 +484,11 @@ function mustDay(rows, day, full) {
   const parts = [list.length ? mustByPerson(list, full) : h("p", { class: "muted" }, "꼭 할 일이 없어요")];
   if (day >= today()) {
     const title = kept(h("input", { placeholder: "예: 준비물 챙기기", maxlength: 60, "aria-label": "꼭 할 일" }), "must:" + day);
-    const to = choice([me, ...others().map(m => m.id)].map(i => [i, i === me ? "🙋 나" : tag(i)]), me);
+    const to = mustPicker();
     parts.push(h("div", { class: "mustadd" }, title, to, btn("꼭 할 일 넣기", async () => {
       if (!title.value.trim()) return toast("할 일을 적어 주세요.");
-      await DB.add("errands", { title: title.value.trim(), target: to.get(), due: day, must: true });
+      if (!to.get().length) return toast("누구에게 줄지 골라 주세요.");
+      await addMust(title.value.trim(), to.get(), day);
       title.done(); toast(day === today() ? "넣었어요 ✅" : md(day) + "에 첫 화면에 나타나요 ✅"); render();
     }, "btn ghost")));
   }
@@ -531,7 +535,7 @@ async function errandView() {
   const k = cur ? "errand:" + cur.id : "errand";
   const title = kept(h("input", { maxlength: 60, value: cur?.title || "" }), k);
   const toAsk = choice([["", "🙌 누구든"], ...others().map(m => [m.id, m.emoji + " " + m.name])], cur && !cur.must ? cur.target || "" : "");
-  const toMust = choice([me, ...others().map(m => m.id)].map(i => [i, i === me ? "🙋 나" : tag(i)]), cur?.must ? cur.target : me);
+  const toMust = cur?.must ? choice([me, ...others().map(m => m.id)].map(i => [i, i === me ? "🙋 나" : tag(i)]), cur.target) : mustPicker();
   const due = h("input", { type: "date", value: cur && !cur.must ? cur.due || "" : "" });
   const dueLabel = h("label", { class: "file" }, "언제까지 (안 써도 돼요)", due);
   const save = h("button", { type: "button", class: "btn" });
@@ -547,7 +551,8 @@ async function errandView() {
     if (!title.value.trim()) return toast("할 일을 적어 주세요.");
     const must = errandKind === "must";
     const row = { title: title.value.trim(), target: must ? toMust.get() : toAsk.get() || null, due: must ? (cur ? cur.due : today()) : due.value || null };
-    cur ? await DB.edit("errands", cur.id, row) : await DB.add("errands", { ...row, must });
+    if (must && !row.target.length) return toast("누구에게 줄지 골라 주세요.");
+    cur ? await DB.edit("errands", cur.id, row) : must ? await addMust(row.title, row.target, row.due) : await DB.add("errands", { ...row, must });
     title.done(); editingErrand = null; toast(cur ? "고쳤어요." : must ? "넣었어요 ✅" : "부탁했어요 🙏"); render();
   });
   const form = card("", head(cur ? "고치기" : "할 일 넣기"), kind, title, h("div", { class: "muted" }, "누구에게?"), toMust, toAsk, dueLabel, save,
