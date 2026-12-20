@@ -761,9 +761,9 @@ function eventSheet(e) {
   document.body.append(box);
 }
 let calMonth = today().slice(0, 7), calDay = today();
-function monthGrid(events, ym, selected, onpick, mini) {
+function monthGrid(events, ym, selected, onpick) {
   const [y, m] = ym.split("-").map(Number);
-  const grid = h("div", { class: "cal" + (mini ? " mini" : "") }, [...DOW].map(w => h("small", {}, w)));
+  const grid = h("div", { class: "cal" }, [...DOW].map(w => h("small", {}, w)));
   for (let i = new Date(y, m - 1, 1).getDay(); i > 0; i--) grid.append(h("span"));
   for (let n = 1; n <= new Date(y, m, 0).getDate(); n++) {
     const k = ym + "-" + pad(n);
@@ -833,32 +833,6 @@ function addEvent(day) {
   editing = null; unsaved.delete("ev"); calDay = day; calMonth = day.slice(0, 7); go("cal");
   setTimeout(() => document.getElementById("ev-form")?.scrollIntoView({ block: "start" }), 300);
 }
-// 홈의 일정 칸: 오늘 · 이번 주 · 이번 달
-let homeDay = null;
-const monthOpen = () => { try { return localStorage.getItem("home-month") === "1"; } catch { return false; } };
-function homeSchedule(events) {
-  const t = today(), now = onDay(events, t).filter(e => !e.errand), monday = addDays(t, -((dowOf(t) + 6) % 7));
-  const pick = k => { homeDay = k === t ? null : k; render(); };
-  const more = (list, k) => list.length > 5 ? btn("더 보기 (" + (list.length - 5) + "개 더) ›", () => { calDay = k; calMonth = k.slice(0, 7); go("cal"); }, "chip") : null;
-  const week = h("div", { class: "wk" }, Array.from({ length: 7 }, (_, i) => {
-    const k = addDays(monday, i), n = going(onDay(events, k)).length;
-    const b = btn(DOW[dowOf(k)], () => pick(k), (k === (homeDay || t) ? "on" : "") + (k === t ? " now" : ""));
-    b.append(h("b", {}, String(+k.slice(8))), h("small", {}, n ? n + "개" : "·"));
-    if (hasMust(events, k)) b.append(h("em", { class: "mk", "aria-label": "꼭 할 일 있음" }, "✓"));
-    return b;
-  }));
-  const open = monthOpen();
-  const sel = homeDay ? onDay(events, homeDay) : null;
-  return h("div", { class: "card sched" },
-    h("div", { class: "who" }, h("b", {}, "📅 오늘 " + md(t) + " (" + DOW[dowOf(t)] + ")"), btn("캘린더 ›", () => go("cal"), "link")),
-    now.length ? now.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "오늘은 일정이 없어요"), more(now, t),
-    btn("＋ 오늘 일정 추가", () => addEvent(t), "chip"),
-    h("div", { class: "sub" }, "이번 주 · 날짜를 누르면 그날에 추가해요"), week,
-    btn("이번 달 달력 " + (open ? "▴" : "▾"), () => { try { localStorage.setItem("home-month", open ? "0" : "1"); } catch {} render(); }, "link"),
-    open ? monthGrid(events, t.slice(0, 7), homeDay || t, pick, true) : null,
-    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay), btn("＋ " + md(homeDay) + " 일정 추가", () => addEvent(homeDay), "chip"), mustDay(events.musts, homeDay)) : null);
-}
-
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)
 function pushButton() {
   if (DB.demo) return h("p", { class: "muted" }, "알림: 서버를 연결한 뒤 켤 수 있어요 (전날 저녁·당일 아침)");
@@ -906,6 +880,10 @@ async function homeView() {
   const note = (text) => { const c = card("wait", h("div", {}, text)); c.onclick = () => go("memory"); c.setAttribute("role", "button"); c.tabIndex = 0; return c; };
   const letters = [opened.length ? note("💌 편지가 열렸어요! 눌러서 읽기") : null, (Array.isArray(pending) ? pending : []).slice(0, 2).map(l => note("💌 " + md(l.open_day) + "에 열리는 편지가 있어요 🔒"))];
 
+  // 오늘·내일 일정 (오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌). 달력은 캘린더 화면에서
+  const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).filter(e => i || !e.errand).map(e => eventRow(e, i ? "내일" : "오늘")));
+  const plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.length ? soon.slice(0, 2) : h("p", { class: "muted" }, "일정이 없어요"), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+
   const talk = posts.filter(p => TALK.includes(p.kind) && arrived(p));
   const asks = talk.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
   const confirm = coupons.filter(c => c.from_member === me && c.used_at && !c.confirmed_at).length;
@@ -935,7 +913,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), letters, album, homeMust(errands.filter(r => r.must)), homeSchedule(events), homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), letters, album, homeMust(errands.filter(r => r.must)), plan, homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
