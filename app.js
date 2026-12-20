@@ -7,7 +7,7 @@ const MOODS = ["😣 힘듦", "😕 울적", "😐 보통", "🙂 좋음", "😄
 const SKY = [["☀️","맑음"],["⛅","구름 조금"],["☁️","흐림"],["🌧️","비"],["⛈️","천둥"],["🌈","무지개"]];
 const GLOOMY = ["☁️","🌧️","⛈️"];
 const REACT = { hug: "🤗 안아 주기", cheer: "💪 힘내", snack: "🍪 간식 줄게" };
-const KINDS = { wish: "소원", hurt: "서운한 거", thanks: "좋았던·고마운 거", question: "질문", capsule: "타임캡슐", birthday: "생일 롤링페이퍼" };
+const KINDS = { wish: "소원", hurt: "서운한 거", thanks: "좋았던·고마운 거", question: "질문", capsule: "편지", birthday: "생일 롤링페이퍼" };
 const QUESTIONS = ["올해 우리 집에서 제일 웃겼던 순간은?","오늘 제일 맛있었던 건?","요즘 내가 제일 좋아하는 노래는?","가족이랑 같이 가 보고 싶은 곳은?","오늘 고마웠던 사람은 누구야?","하루 동안 동물이 된다면?","내가 제일 잘하는 것 하나는?","어릴 때(더 어릴 때) 기억나는 장면은?","우리 가족을 색깔로 말하면?","요즘 걱정되는 게 있어?","이번 달에 꼭 해 보고 싶은 일은?","최근에 뿌듯했던 일은?","엄마 아빠에게 배우고 싶은 것은?","비 오는 날 하고 싶은 것은?"];
 
 // 화면 요소 만들기 (글은 항상 textContent 로만 넣어 코드 주입을 막는다)
@@ -206,9 +206,11 @@ const nameList = ids => ids.map(i => who(i).name).join("·");
 const won = n => n.toLocaleString("ko-KR") + "원";
 
 /* ───── 가족 공유칸 ───── */
-const SUB = [["all","전체"],["wish","소원"],["hurt","서운한 거"],["thanks","고마운 거"],["question","질문"],["money","용돈"],["coupon","쿠폰"]];
+const SUB = [["all","전체"],["wish","소원"],["hurt","서운한 거"],["thanks","고마운 거"],["question","질문"],["errand","부탁"],["money","용돈"],["coupon","쿠폰"]];
 async function familyView() {
-  const top = [h("h1", {}, "가족 공유칸"), h("div", { class: "row" }, SUB.map(([v, t]) => btn(t, () => { filter = v; render(); }, "chip" + (filter === v ? " on" : ""))))];
+  const top = [h("h1", {}, "가족 공유칸"), h("div", { class: "row" }, SUB.map(([v, t]) => btn(t, () => { filter = v; render(); }, "chip" + (filter === v ? " on" : "")))),
+    btn("💌 날짜 정해 편지 쓰기", () => { go("memory"); setTimeout(() => document.getElementById("letter-form")?.scrollIntoView({ block: "start" }), 300); }, "btn ghost")];
+  if (filter === "errand") return [...top, ...(await errandView())];
   if (filter === "money") return [...top, ...(await moneyView())];
   if (filter === "coupon") return [...top, ...(await couponView())];
   const [posts, replies, hearts] = await Promise.all([DB.list("posts"), DB.list("replies"), DB.list("hearts")]);
@@ -346,10 +348,105 @@ async function moneyView() {
   return [h("p", { class: "muted" }, "기록만 남겨요. 앱에서 돈이 오가지 않아요."), form, pending, history];
 }
 
+/* ───── 부탁할 일 ───── */
+const errandList = () => DB.list("errands").catch(() => []);
+const byDue = (a, b) => (a.due || "9999").localeCompare(b.due || "9999") || a.created_at.localeCompare(b.created_at);
+const overdue = r => !r.done_at && r.due && r.due < today();
+const forMe = r => r.author !== me && (r.taker ? r.taker === me : !r.target || r.target === me);
+const dueText = r => !r.due ? "" : r.due === today() ? "오늘까지" : md(r.due) + "까지";
+async function errandAct(r, act, msg) {
+  if (await DB.rpc("errand_act", { p_id: r.id, p_act: act }) !== "ok") toast("이미 바뀐 부탁이에요.");
+  else { if (act === "done") DB.ping(r.id); toast(msg); }
+  render();
+}
+let editingErrand = null, errandKind = "ask";
+// 오늘 꼭 할 일: 사람별로, 내 것 먼저. 체크는 지정받은 사람만
+function mustRow(r, full) {
+  const box = h("input", { type: "checkbox", class: "check", "aria-label": r.title + " 완료" });
+  box.checked = !!r.done_at;
+  box.disabled = r.target !== me || r.due !== today();
+  box.onchange = run(() => errandAct(r, box.checked ? "done" : "undo", box.checked ? (r.author === me ? "잘했어요!" : "잘했어요! 지정한 사람에게 알려요.") : "다시 할 일로 돌렸어요."));
+  return h("div", { class: "must" + (r.done_at ? " done" : "") },
+    h("label", {}, box, h("span", {}, h("b", {}, r.title), r.author === r.target ? null : h("small", {}, "지정: " + who(r.author).name))),
+    full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"), confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); })) : null);
+}
+const mustByPerson = (rows, full) => [...members].sort((a, b) => (b.id === me) - (a.id === me)).map(m => {
+  const list = rows.filter(r => r.target === m.id);
+  return list.length ? h("div", { class: "person" }, h("div", { class: "sub" }, tag(m.id) + (m.id === me ? " (나)" : "")), list.map(r => mustRow(r, full))) : null;
+});
+function homeMust(rows) {
+  const todays = rows.filter(r => r.due === today());
+  const late = rows.filter(r => r.due === addDays(today(), -1) && !r.done_at && (r.target === me || r.author === me));
+  return h("div", { class: "card sched" },
+    h("div", { class: "who" }, h("b", {}, "✅ 오늘 꼭 할 일"), btn("넣기 ›", () => { errandKind = "must"; go("family", "errand"); }, "link")),
+    todays.length ? mustByPerson(todays) : h("p", { class: "muted" }, "오늘 꼭 할 일이 없어요"),
+    late.length ? h("div", { class: "picked" }, h("div", { class: "sub" }, "어제 못 한 일"), late.map(r => h("div", { class: "must" },
+      h("b", {}, r.title), h("small", {}, who(r.target).name + " 할 일"),
+      h("div", { class: "row" }, btn("오늘로 넘기기", () => errandAct(r, "carry", "오늘 할 일로 넘겼어요."), "chip"), btn("안 넘기기", () => errandAct(r, "drop", "지웠어요."), "chip"))))) : null);
+}
+function errandRow(r, full) {
+  const mine = r.author === me, doer = r.taker || r.target;
+  const actions = [];
+  if (!r.done_at && forMe(r)) actions.push(r.taker ? null : btn("할게요", () => errandAct(r, "accept", "맡았어요 👍"), "chip"), btn("다 했어요", () => errandAct(r, "done", "수고했어요! 부탁한 사람에게 알려요."), "chip"));
+  if (r.done_at && mine && !r.thanked_at) actions.push(btn("💗 고마워요", () => errandAct(r, "thank", "마음을 전했어요 💗"), "chip"));
+  if (full && r.done_at && mine && r.taker) actions.push(btn("🎟️ 쿠폰 선물", () => { draft = { kind: "coupon", to: r.taker, title: (r.title + " 고마워 쿠폰").slice(0, 40) }; go("family", "coupon"); }, "chip"));
+  if (full && mine) actions.push(r.done_at ? null : btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"),
+    confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); }));
+  return h("div", { class: "errand" + (r.done_at ? " done" : "") },
+    h("div", { class: "who" }, h("b", {}, overdue(r) ? h("i", { class: "dot", "aria-label": "마감 지남" }) : null, r.title), h("span", {}, dueText(r))),
+    h("small", {}, who(r.author).name + " → " + (doer ? who(doer).name : "누구든") + (r.done_at ? " · 완료 ✅" + (r.thanked_at ? " · 고마워 💗" : "") : r.taker ? " · 하는 중" : "")),
+    actions.some(Boolean) ? h("div", { class: "row" }, actions) : null);
+}
+function homeErrands(rows) {
+  const open = rows.filter(r => !r.done_at);
+  const list = [...open.filter(forMe).sort(byDue), ...open.filter(r => r.author === me).sort(byDue)];
+  const thanks = rows.filter(r => r.author === me && r.done_at && !r.thanked_at).length;
+  return h("div", { class: "card sched" },
+    h("div", { class: "who" }, h("b", {}, "🙏 부탁할 일"), btn("부탁하기 ›", () => { errandKind = "ask"; go("family", "errand"); }, "link")),
+    list.length ? list.slice(0, 3).map(r => errandRow(r)) : h("p", { class: "muted" }, "기다리는 부탁이 없어요"),
+    list.length > 3 ? btn("더 보기 (" + (list.length - 3) + "개 더) ›", () => go("family", "errand"), "chip") : null,
+    thanks ? btn("✅ 끝낸 부탁 " + thanks + "개 · 고마워요 하기", () => go("family", "errand"), "chip") : null);
+}
+async function errandView() {
+  const all = await errandList(), rows = all.filter(r => !r.must), musts = all.filter(r => r.must && r.due === today());
+  const cur = all.find(r => r.id === editingErrand && r.author === me && !r.done_at) || null;
+  if (cur) errandKind = cur.must ? "must" : "ask";
+  const k = cur ? "errand:" + cur.id : "errand";
+  const title = kept(h("input", { maxlength: 60, value: cur?.title || "" }), k);
+  const toAsk = choice([["", "🙌 누구든"], ...others().map(m => [m.id, m.emoji + " " + m.name])], cur && !cur.must ? cur.target || "" : "");
+  const toMust = choice([me, ...others().map(m => m.id)].map(i => [i, i === me ? "🙋 나" : tag(i)]), cur?.must ? cur.target : me);
+  const due = h("input", { type: "date", value: cur && !cur.must ? cur.due || "" : "" });
+  const dueLabel = h("label", { class: "file" }, "언제까지 (안 써도 돼요)", due);
+  const save = h("button", { type: "button", class: "btn" });
+  const sync = () => {
+    const must = errandKind === "must";
+    toMust.hidden = !must; toAsk.hidden = dueLabel.hidden = must;
+    title.placeholder = must ? "예: 수학 숙제" : "예: 분리수거";
+    save.textContent = cur ? "고쳐서 저장" : must ? "오늘 할 일 넣기" : "부탁하기";
+  };
+  const kind = cur ? null : choice([["must", "✅ 오늘 꼭"], ["ask", "🙏 기한 있는 부탁"]], errandKind, v => { errandKind = v; sync(); });
+  sync();
+  save.onclick = run(async () => {
+    if (!title.value.trim()) return toast("할 일을 적어 주세요.");
+    const must = errandKind === "must";
+    const row = { title: title.value.trim(), target: must ? toMust.get() : toAsk.get() || null, due: must ? (cur ? cur.due : today()) : due.value || null };
+    cur ? await DB.edit("errands", cur.id, row) : await DB.add("errands", { ...row, must });
+    title.done(); editingErrand = null; toast(cur ? "고쳤어요." : must ? "넣었어요 ✅" : "부탁했어요 🙏"); render();
+  });
+  const form = card("", head(cur ? "고치기" : "할 일 넣기"), kind, title, h("div", { class: "muted" }, "누구에게?"), toMust, toAsk, dueLabel, save,
+    cur ? btn("그만두기", () => { editingErrand = null; title.done(); render(); }, "btn ghost") : null);
+  const open = rows.filter(r => !r.done_at).sort(byDue), done = rows.filter(r => r.done_at).slice(0, 10);
+  return [form,
+    musts.length ? card("", head("오늘 꼭 할 일"), mustByPerson(musts, true)) : null,
+    card("", head("기다리는 부탁"), open.length ? open.map(r => errandRow(r, true)) : h("p", { class: "muted" }, "없어요")),
+    done.length ? card("", head("끝낸 부탁"), done.map(r => errandRow(r, true))) : null];
+}
+
 /* ───── 소원 쿠폰 ───── */
 async function couponView() {
   const coupons = await DB.list("coupons");
-  const cTo = select(others().map(m => [m.id, m.emoji + " " + m.name])), cTitle = h("input", { placeholder: "예: 설거지 면제권", maxlength: 40 });
+  const old = draft?.kind === "coupon" ? draft : null; draft = null;
+  const cTo = select(others().map(m => [m.id, m.emoji + " " + m.name]), old?.to), cTitle = h("input", { placeholder: "예: 설거지 면제권", maxlength: 40, value: old?.title || "" });
   return [card("", head("소원 쿠폰 선물하기"), cTo, cTitle, btn("선물하기", async () => { if (!cTitle.value.trim() || !cTo.value) return; await DB.add("coupons", { to_member: cTo.value, title: cTitle.value.trim() }); toast("선물했어요 🎟️"); render(); })),
     coupons.filter(c => c.to_member === me || c.from_member === me).map(c => card("",
       head("🎟️ " + c.title, who(c.from_member).name + " → " + who(c.to_member).name),
@@ -368,49 +465,165 @@ function confirmBtn(text, fn, sure = "한 번 더 누르면 지워요") {
 const COLORS = ["#d0587e","#3f7f55","#3c78c2","#d08a1e","#8a63b8","#c0573c"];
 const color = id => COLORS[Math.max(0, members.findIndex(m => m.id === id)) % COLORS.length];
 const addDays = (k, n) => { const [y, m, d] = k.split("-").map(Number); return key(new Date(y, m - 1, d + n)); };
-// 그 날의 일정 (매주 반복과 생일 포함)
+// 일정과 루틴 예외를 함께 읽는다
+async function schedule() {
+  const [events, ex] = await Promise.all([DB.list("events"), DB.list("event_exceptions").catch(() => [])]);
+  for (const e of events) e.ex = new Map(ex.filter(x => x.event_id === e.id).map(x => [x.day, x]));
+  const due = (await errandList()).filter(r => !r.must && r.due && !r.done_at);
+  return events.concat(due.map(r => ({ title: "🙏 " + r.title, day: r.due, at: null, people: r.taker || r.target ? [r.taker || r.target] : [], errand: true })));
+}
+const DOW = "일월화수목금토";
+const dowOf = k => new Date(k + "T00:00").getDay();
+const daysOf = e => e.days?.length ? [...e.days].sort() : [dowOf(e.day)];
+const occurs = (e, k) => e.weekly ? e.day <= k && (!e.until || k <= e.until) && daysOf(e).includes(dowOf(k)) : e.day === k;
+const md = k => +k.slice(5, 7) + "월 " + +k.slice(8) + "일";
+const hm = t => t ? t.slice(0, 5) : "";
+const canEdit = e => e.author === me || who(me).role === "parent";
+const dot = e => e.people.length ? color(e.people[0]) : "#2b6c8f";
+// 그 날의 일정 (루틴·예외·생일 포함)
 function onDay(events, k) {
-  const dow = d => new Date(d + "T00:00").getDay();
-  const list = events.filter(e => e.day === k || (e.weekly && e.day < k && dow(e.day) === dow(k)));
+  const list = events.filter(e => occurs(e, k)).map(e => {
+    const x = e.weekly && e.ex?.get(k);
+    if (!x) return { ...e, on: k };
+    return { ...e, on: k, base: e, changed: true, skip: x.skip, at: x.skip ? e.at : x.at, end_at: x.skip ? e.end_at : x.end_at };
+  });
   for (const m of members) if (m.birthday && m.birthday.slice(5) === k.slice(5)) list.push({ title: "🎂 " + m.name + " 생일", people: [m.id], at: null, birthday: true });
   return list.sort((a, b) => (a.at || "").localeCompare(b.at || ""));
 }
-const eventRow = (e, label, extra) => h("div", { class: "ev" }, h("i", { style: "background:" + (e.people.length ? color(e.people[0]) : "#2b6c8f") }),
-  h("span", {}, label + (e.at ? " " + e.at.slice(0, 5) : "")), h("span", {}, e.title + (e.people.length ? " (" + nameList(e.people) + ")" : " (모두)") + (e.weekly ? " 🔁" : ""), extra));
+const going = list => list.filter(e => !e.skip);
+function eventRow(e, label) {
+  const row = h("div", { class: "ev" + (e.skip ? " skip" : "") }, h("i", { style: "background:" + dot(e) }),
+    h("span", {}, label || hm(e.at) || "종일", !label && e.end_at ? h("small", {}, "~" + hm(e.end_at)) : null),
+    h("span", {}, h("b", {}, e.title), h("small", {}, (e.people.length ? nameList(e.people) : e.errand ? "누구든" : "가족 모두") + (e.weekly ? " 🔁" : "")),
+      e.changed ? h("em", {}, e.skip ? "예외 · 이번엔 쉼" : "예외 · 시간 바꿈") : null));
+  if (e.id || e.errand) {
+    const open = () => e.errand ? go("family", "errand") : eventSheet(e);
+    row.setAttribute("role", "button"); row.tabIndex = 0;
+    row.onclick = ev => { ev.stopPropagation(); open(); };
+    row.onkeydown = ev => { if (ev.key === "Enter") open(); };
+  }
+  return row;
+}
+let editing = null;
+// 일정·루틴을 누르면 열리는 창
+function eventSheet(e) {
+  const close = () => box.remove();
+  const done = msg => { close(); toast(msg); render(); };
+  const body = [h("b", {}, e.title),
+    h("p", { class: "muted" }, (e.weekly ? "매주 " + daysOf(e).map(d => DOW[d]).join("·") : md(e.day)) + ((e.base || e).at ? " " + hm((e.base || e).at) + ((e.base || e).end_at ? "~" + hm((e.base || e).end_at) : "") : "") + " · " + (e.people.length ? nameList(e.people) : "가족 모두")),
+    e.weekly ? h("p", { class: "muted" }, md(e.day) + "부터" + (e.until ? " " + md(e.until) + "까지" : "")) : null];
+  if (!canEdit(e)) body.push(h("p", { class: "muted" }, "고치기·지우기는 등록한 사람과 엄마·아빠만 할 수 있어요."));
+  else {
+    if (e.weekly) {
+      const date = h("input", { type: "date", value: e.on, "aria-label": "예외 날짜" });
+      const from = h("input", { type: "time", value: hm(e.at), "aria-label": "바꿀 시작 시간" }), to = h("input", { type: "time", value: hm(e.end_at), "aria-label": "바꿀 끝 시간" });
+      const save = async (skip) => {
+        if (!date.value || !occurs(e, date.value)) return toast("그날은 이 루틴이 없는 날이에요.");
+        if (!skip && !from.value) return toast("바꿀 시간을 적어 주세요.");
+        if (!skip && to.value && to.value <= from.value) return toast("끝 시간이 시작보다 늦어야 해요.");
+        await DB.put("event_exceptions", { event_id: e.id, day: date.value, skip, at: skip ? null : from.value, end_at: skip ? null : to.value || null });
+        done(md(date.value) + " 예외를 넣었어요.");
+      };
+      const list = [...(e.ex?.values() || [])].filter(x => x.day >= today()).sort((a, b) => a.day.localeCompare(b.day));
+      body.push(h("div", { class: "help" }, h("b", {}, "이 날만 다르게"), date, h("div", { class: "row" }, from, to),
+        h("div", { class: "row" }, btn("이번엔 쉼", () => save(true), "chip"), btn("시간 바꿈 저장", () => save(false), "chip"))),
+        ...list.map(x => h("div", { class: "who" }, h("span", {}, md(x.day) + " " + (x.skip ? "쉼" : hm(x.at) + "로 바꿈")), btn("예외 없애기", async () => { await DB.del("event_exceptions", { event_id: e.id, day: x.day }); done("예외를 없앴어요."); }, "chip"))));
+    }
+    body.push(h("div", { class: "row" }, btn(e.weekly ? "루틴 고치기" : "고치기", () => { close(); editing = e.id; unsaved.delete("ev:" + e.id); go("cal"); setTimeout(() => document.getElementById("ev-form")?.scrollIntoView({ block: "start" }), 300); }, "chip"),
+      confirmBtn(e.weekly ? "루틴 지우기" : "지우기", async () => { await DB.del("events", { id: e.id }); done("지웠어요."); }, e.weekly ? "모든 주가 지워져요. 한 번 더" : undefined)));
+  }
+  const box = h("div", { class: "sheet", role: "dialog" }, h("div", { class: "card" }, body, btn("닫기", close, "btn ghost")));
+  box.onclick = ev => { if (ev.target === box) close(); };
+  document.body.append(box);
+}
 let calMonth = today().slice(0, 7), calDay = today();
+function monthGrid(events, ym, selected, onpick, mini) {
+  const [y, m] = ym.split("-").map(Number);
+  const grid = h("div", { class: "cal" + (mini ? " mini" : "") }, [...DOW].map(w => h("small", {}, w)));
+  for (let i = new Date(y, m - 1, 1).getDay(); i > 0; i--) grid.append(h("span"));
+  for (let n = 1; n <= new Date(y, m, 0).getDate(); n++) {
+    const k = ym + "-" + pad(n);
+    const b = btn(String(n), () => onpick(k), "d" + (k === selected ? " on" : ""));
+    b.append(h("u", {}, going(onDay(events, k)).slice(0, 4).map(e => h("s", { style: "background:" + dot(e) }))));
+    grid.append(b);
+  }
+  return grid;
+}
+function eventForm(events, old) {
+  const cur = events.find(e => e.id === editing && canEdit(e)) || null;
+  const k = cur ? "ev:" + cur.id : "ev";
+  if (old) unsaved.set("ev", old.title);
+  const title = kept(h("input", { placeholder: "예: 수영 학원", maxlength: 60, value: cur?.title || "" }), k);
+  const picked = new Set(cur?.weekly ? daysOf(cur) : []);
+  const dayRow = h("div", { class: "row days" }, [1,2,3,4,5,6,0].map(d => {
+    const c = h("button", { type: "button", class: "chip" + (picked.has(d) ? " on" : "") }, DOW[d]);
+    c.onclick = () => { picked.has(d) ? picked.delete(d) : picked.add(d); c.classList.toggle("on", picked.has(d)); };
+    return c;
+  }));
+  const date = h("input", { type: "date", value: cur?.day || calDay }), until = h("input", { type: "date", value: cur?.until || "" });
+  const from = h("input", { type: "time", value: hm(cur?.at), "aria-label": "시작 시간" }), to = h("input", { type: "time", value: hm(cur?.end_at), "aria-label": "끝 시간" });
+  const people = picker(members, cur?.people || [], "👨‍👩‍👧‍👦 가족 모두");
+  const dayLabel = h("span", {}), weeklyOnly = [dayRow];
+  const untilLabel = h("label", { class: "file" }, "끝나는 날 (안 써도 돼요)", until);
+  const sync = () => { const w = kind.get() === "weekly"; dayRow.hidden = untilLabel.hidden = !w; dayLabel.textContent = w ? "시작하는 날" : "날짜"; };
+  const kind = choice([["once","한 번"],["weekly","매주 반복 (루틴)"]], cur?.weekly ? "weekly" : "once", () => sync());
+  sync();
+  return h("div", { id: "ev-form" }, card("", head(cur ? "일정 고치기" : old ? "소원을 일정으로" : "일정·루틴 넣기"), kind, title, weeklyOnly,
+    h("label", { class: "file" }, dayLabel, date), untilLabel,
+    h("div", { class: "row times" }, from, h("span", {}, "~"), to), h("div", { class: "muted" }, "누구 일정?"), people,
+    btn(cur ? "고쳐서 저장" : "넣기", async () => {
+      const weekly = kind.get() === "weekly";
+      if (!title.value.trim() || !date.value) return toast("내용과 날짜를 적어 주세요.");
+      if (weekly && !picked.size) return toast("요일을 골라 주세요.");
+      if (weekly && until.value && until.value < date.value) return toast("끝나는 날이 시작보다 빨라요.");
+      if (to.value && (!from.value || to.value <= from.value)) return toast("끝 시간이 시작보다 늦어야 해요.");
+      const row = { title: title.value.trim(), day: date.value, at: from.value || null, end_at: to.value || null, people: people.get(), weekly, days: weekly ? [...picked].sort() : null, until: weekly && until.value || null };
+      cur ? await DB.edit("events", cur.id, row) : await DB.add("events", row);
+      title.done(); editing = null; calDay = date.value; calMonth = date.value.slice(0, 7); toast(cur ? "고쳤어요." : "넣었어요. 가족 모두에게 보여요."); render();
+    }),
+    cur ? btn("그만두기", () => { editing = null; title.done(); render(); }, "btn ghost") : null));
+}
 async function calendarView() {
-  const events = await DB.list("events");
+  const events = await schedule();
   const old = draft?.kind === "event" ? draft : null; draft = null;
   const [y, m] = calMonth.split("-").map(Number);
   const move = n => { calMonth = key(new Date(y, m - 1 + n, 1)).slice(0, 7); calDay = calMonth === today().slice(0, 7) ? today() : calMonth + "-01"; render(); };
-  const grid = h("div", { class: "cal" }, [..."일월화수목금토"].map(w => h("small", {}, w)));
-  for (let i = new Date(y, m - 1, 1).getDay(); i > 0; i--) grid.append(h("span"));
-  for (let n = 1; n <= new Date(y, m, 0).getDate(); n++) {
-    const k = calMonth + "-" + pad(n);
-    const b = btn(String(n), () => { calDay = k; render(); }, "d" + (k === calDay ? " on" : ""));
-    b.append(h("u", {}, onDay(events, k).slice(0, 4).map(e => h("s", { style: "background:" + (e.people.length ? color(e.people[0]) : "#2b6c8f") }))));
-    grid.append(b);
-  }
-  const week = [];
-  for (let i = 0; i < 7; i++) { const k = addDays(today(), i); for (const e of onDay(events, k)) week.push(eventRow(e, i === 0 ? "오늘" : i === 1 ? "내일" : "일월화수목금토"[new Date(k + "T00:00").getDay()])); }
-  if (old) unsaved.set("ev", old.title);
-  const title = kept(h("input", { placeholder: "예: 첫째 영어 학원", maxlength: 60 }), "ev");
-  const date = h("input", { type: "date", value: calDay, "aria-label": "날짜" }), time = h("input", { type: "time", "aria-label": "시간" });
-  const people = picker(members, [], "👨‍👩‍👧‍👦 가족 모두"), weekly = h("input", { type: "checkbox", class: "check" });
+  const dayList = onDay(events, calDay);
+  const routines = events.filter(e => e.weekly && (!e.until || e.until >= today())).sort((a, b) => ((daysOf(a)[0] + 6) % 7 - (daysOf(b)[0] + 6) % 7) || (a.at || "").localeCompare(b.at || ""));
+  const nextOn = e => { for (let i = 0; i < 60; i++) { const k = addDays(today(), i); if (occurs(e, k)) return k; } return e.day; };
   const soon = members.filter(x => x.id !== me && x.birthday).map(x => { let k = today().slice(0, 4) + x.birthday.slice(4); if (k < today()) k = +k.slice(0, 4) + 1 + k.slice(4); return [k, x]; }).filter(([k]) => k <= addDays(today(), 30));
   return [h("h1", {}, "가족 캘린더"),
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
-    card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), grid),
-    card("", head(+calDay.slice(5, 7) + "월 " + +calDay.slice(8) + "일"), onDay(events, calDay).map(e => eventRow(e, "", e.id && (e.author === me || who(me).role === "parent") ? confirmBtn("지우기", async () => { await DB.del("events", { id: e.id }); render(); }, e.weekly ? "매주 일정이 모두 지워져요. 한 번 더" : undefined) : null)), onDay(events, calDay).length ? null : h("div", { class: "muted" }, "일정이 없어요")),
-    card("", head("이번 주 일정"), week.length ? week : h("div", { class: "muted" }, "이번 주는 비어 있어요")),
-    soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + +k.slice(5, 7) + "월 " + +k.slice(8) + "일 " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
-    card("", head(old ? "소원을 일정으로" : "일정 넣기"), title, date, time, h("div", { class: "muted" }, "누구 일정?"), people, h("label", { class: "muted" }, weekly, " 매주 반복"),
-      btn("넣기", async () => {
-        if (!title.value.trim() || !date.value) return toast("내용과 날짜를 적어 주세요.");
-        await DB.add("events", { title: title.value.trim(), day: date.value, at: time.value || null, people: people.get(), weekly: weekly.checked });
-        title.done(); calDay = date.value; calMonth = date.value.slice(0, 7); toast("넣었어요. 가족 모두에게 보여요."); render();
-      })),
+    card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
+    card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요")),
+    card("", head("우리 가족 루틴"), routines.length ? routines.map(e => eventRow({ ...e, on: nextOn(e) }, daysOf(e).map(d => DOW[d]).join("·"))) : h("div", { class: "muted" }, "아직 없어요. 아래에서 '매주 반복'으로 넣어 주세요.")),
+    eventForm(events, old),
+    soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + md(k) + " " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
     pushButton()];
+}
+
+// 홈의 일정 칸: 오늘 · 이번 주 · 이번 달
+let homeDay = null;
+const monthOpen = () => { try { return localStorage.getItem("home-month") === "1"; } catch { return false; } };
+function homeSchedule(events) {
+  const t = today(), now = onDay(events, t).filter(e => !e.errand), monday = addDays(t, -((dowOf(t) + 6) % 7));
+  const pick = k => { homeDay = k === t ? null : k; render(); };
+  const more = (list, k) => list.length > 5 ? btn("더 보기 (" + (list.length - 5) + "개 더) ›", () => { calDay = k; calMonth = k.slice(0, 7); go("cal"); }, "chip") : null;
+  const week = h("div", { class: "wk" }, Array.from({ length: 7 }, (_, i) => {
+    const k = addDays(monday, i), n = going(onDay(events, k)).length;
+    const b = btn(DOW[dowOf(k)], () => pick(k), (k === (homeDay || t) ? "on" : "") + (k === t ? " now" : ""));
+    b.append(h("b", {}, String(+k.slice(8))), h("small", {}, n ? n + "개" : "·"));
+    return b;
+  }));
+  const open = monthOpen();
+  const sel = homeDay ? onDay(events, homeDay) : null;
+  return h("div", { class: "card sched" },
+    h("div", { class: "who" }, h("b", {}, "📅 오늘 " + md(t) + " (" + DOW[dowOf(t)] + ")"), btn("캘린더 ›", () => go("cal"), "link")),
+    now.length ? now.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "오늘은 일정이 없어요"), more(now, t),
+    h("div", { class: "sub" }, "이번 주"), week,
+    btn("이번 달 달력 " + (open ? "▴" : "▾"), () => { try { localStorage.setItem("home-month", open ? "0" : "1"); } catch {} render(); }, "link"),
+    open ? monthGrid(events, t.slice(0, 7), homeDay || t, pick, true) : null,
+    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay)) : null);
 }
 
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)
@@ -448,14 +661,17 @@ const todayQuestion = () => QUESTIONS[Math.floor(Date.parse(today()) / 864e5) % 
 
 async function homeView() {
   const t = today();
-  const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([DB.list("events"), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
+  const errands = await errandList();
+  const [events, ws, ans, count, posts, replies, money, coupons] = await Promise.all([schedule(), DB.list("weather", { day: t }), DB.list("answers", { day: t }), DB.rpc("answer_count", { p_day: t }), DB.list("posts"), DB.list("replies"), DB.list("allowance"), DB.list("coupons")]);
   const photos = posts.filter(p => p.photo && arrived(p));
   const album = tile("📸 최근 공유 앨범", "album", newer(photos, "album", "author"), () => go("album"),
     photos.length ? h("div", { class: "strip" }, photos.slice(0, 4).map(p => h("button", { type: "button", "aria-label": who(p.author).name + " 사진 크게 보기", onclick: e => { e.stopPropagation(); showPhoto(p); } }, thumb(p.photo), h("span", {}, who(p.author).name))))
       : h("button", { type: "button", class: "btn", onclick: e => { e.stopPropagation(); go("album"); } }, "📷 첫 사진 올리기"));
 
-  const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).map(e => eventRow(e, i ? "내일" : "오늘")));
-  const schedule = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.length ? soon.slice(0, 2) : h("p", { class: "muted" }, "일정이 없어요"), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null);
+  const pending = await DB.rpc("pending_letters").catch(() => []);
+  const opened = posts.filter(p => p.kind === "capsule" && p.target === me && arrived(p) && p.visible_at > seenAt("letter") && Date.now() - Date.parse(p.visible_at) < 3 * 864e5);
+  const note = (text) => { const c = card("wait", h("div", {}, text)); c.onclick = () => go("memory"); c.setAttribute("role", "button"); c.tabIndex = 0; return c; };
+  const letters = [opened.length ? note("💌 편지가 열렸어요! 눌러서 읽기") : null, (Array.isArray(pending) ? pending : []).slice(0, 2).map(l => note("💌 " + md(l.open_day) + "에 열리는 편지가 있어요 🔒"))];
 
   const talk = posts.filter(p => TALK.includes(p.kind) && arrived(p));
   const asks = talk.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
@@ -478,7 +694,7 @@ async function homeView() {
     wait.length ? [h("div", {}, h("b", {}, who(wait[0].child).name + " " + won(wait[0].amount))), h("p", { class: "muted" }, clip(wait[0].reason, 18)), h("p", { class: "muted" }, wait[0].parent === me ? "눌러서 답하기" : "답을 기다려요")]
       : h("p", { class: "muted" }, "기다리는 요청이 없어요"));
 
-  const md = t.slice(5), past = posts.find(p => p.photo && arrived(p) && key(new Date(p.created_at)).slice(5) === md && key(new Date(p.created_at)) < t);
+  const mmdd = t.slice(5), past = posts.find(p => p.photo && arrived(p) && key(new Date(p.created_at)).slice(5) === mmdd && key(new Date(p.created_at)) < t);
   const next = members.filter(m => m.birthday).map(m => { let k = t.slice(0, 4) + m.birthday.slice(4); if (k < t) k = +t.slice(0, 4) + 1 + k.slice(4); return [k, m]; }).sort((a, b) => a[0].localeCompare(b[0]))[0];
   const dday = next ? Math.round((Date.parse(next[0]) - Date.parse(t)) / 864e5) : 0;
   const memory = tile("🎂 추억·생일", "half", false, () => go("memory"),
@@ -486,7 +702,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), album, schedule, news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), letters, album, homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
@@ -636,7 +852,12 @@ async function memoryView() {
   const ym = today().slice(0, 7);
   const album = posts.filter(p => p.kind === "thanks" && p.mode === "all" && key(new Date(p.created_at)).startsWith(ym));
   const old = draft?.kind === "birthday" ? draft : null; draft = null;
-  const kind = select([["capsule","타임캡슐 편지 (1년 뒤 열림)"],["birthday","생일 롤링페이퍼 (생일에 열림)"]], old ? "birthday" : null);
+  const kind = select([["capsule","편지 (받는 날 고르기)"],["birthday","생일 롤링페이퍼 (생일에 열림)"]], old ? "birthday" : null);
+  const openOn = kept(h("input", { type: "date", value: today(), min: today() }), "open-on");
+  const openLabel = h("label", { class: "file" }, "받는 날", openOn);
+  kind.onchange = () => openLabel.hidden = kind.value !== "capsule"; kind.onchange();
+  const pending = await DB.rpc("pending_letters").catch(() => []);
+  markSeen("letter");
   const to = select(others().map(m => [m.id, m.emoji + " " + m.name]), old?.target);
   const body = kept(h("textarea", { placeholder: "편지 쓰기", maxlength: 4000 }), "letter");
   const letters = posts.filter(p => p.kind === "capsule" || p.kind === "birthday");
@@ -644,15 +865,18 @@ async function memoryView() {
   size.onchange = () => { try { localStorage.setItem("size", size.value); } catch {} applySize(size.value); };
   return [h("h1", {}, "추억"),
     card("album", head(+ym.slice(5) + "월 가족 앨범"), album.length ? album.map(p => h("figure", {}, p.photo ? photo("shared", p.photo) : null, h("figcaption", {}, who(p.author).name + " · " + p.body))) : h("p", { class: "muted" }, "이번 달 좋았던 거를 올리면 여기 한 장에 모여요."), btn("앨범 인쇄·PDF", () => print(), "btn ghost")),
-    card("", head("편지 남기기"), kind, to, body, btn("봉투에 넣기", async () => {
-      if (!body.value.trim() || !to.value) return;
-      try { await DB.add("posts", { kind: kind.value, target: to.value, body: body.value.trim() }); } catch { return toast("받는 사람의 생일이 등록돼 있는지 확인해 주세요."); }
-      body.done(); toast("봉투에 넣었어요 💌"); render();
-    })),
+    h("div", { id: "letter-form" }, card("", head("편지 남기기"), kind, to, openLabel, body, btn("봉투에 넣기", async () => {
+      if (!body.value.trim() || !to.value) return toast("받는 사람과 편지를 적어 주세요.");
+      const row = { kind: kind.value, target: to.value, body: body.value.trim() };
+      if (row.kind === "capsule") { if (!openOn.value || openOn.value < today()) return toast("받는 날은 오늘부터 고를 수 있어요."); row.open_on = openOn.value; }
+      try { await DB.add("posts", row); } catch { return toast(row.kind === "birthday" ? "받는 사람의 생일이 등록돼 있는지 확인해 주세요." : "아직 준비 전이거나 인터넷이 끊겼어요."); }
+      body.done(); openOn.done(); toast(row.open_on > today() ? md(row.open_on) + "에 열려요 💌" : "보냈어요 💌"); render();
+    }))),
+    (Array.isArray(pending) ? pending : []).map(l => card("wait", head("🔒 잠긴 편지", md(l.open_day) + " 열림"), h("div", {}, md(l.open_day) + "에 열리는 편지가 있어요"))),
     letters.map(p => { const shut = new Date(p.visible_at) > new Date(); return card(shut ? "wait" : "", head(KINDS[p.kind] + " · " + who(p.author).name + " → " + who(p.target).name, shut ? new Date(p.visible_at).toLocaleDateString("ko-KR") + " 열림" : "열림"), h("div", { class: "body" }, p.body)); }),
     card("", head("설정"), h("label", { class: "file" }, "글씨 크기", size), DB.demo ? null : passwordForm(), DB.demo ? null : keyForm(),
       btn("기록 보관용 파일 받기", async () => {
-        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events"]) data[t] = await DB.list(t);
+        const data = {}; for (const t of ["members","posts","replies","coupons","answers","weather","allowance","events","event_exceptions","errands"]) data[t] = await DB.list(t).catch(() => []);
         const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" })), download: "우리집일기장_백업_" + today() + ".json" }); a.click();
       }, "btn ghost"),
       DB.demo ? null : btn("로그아웃", async () => {

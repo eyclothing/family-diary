@@ -27,12 +27,13 @@ function real() {
       for (let from = 0; ; from += 1000) {
         let q = sb.from(t).select("*");
         for (const k in eq) q = q.eq(k, eq[k]);
-        if (t === "posts" || t === "coupons" || t === "allowance") q = q.order("created_at", { ascending: false }).order("id");
+        if (t === "posts" || t === "coupons" || t === "allowance" || t === "errands") q = q.order("created_at", { ascending: false }).order("id");
         if (t === "replies") q = q.order("created_at").order("id");
         if (t === "diary") q = q.order("day").order("member");
         if (t === "hearts") q = q.order("post_id").order("member");
         if (t === "events" || t === "reactions") q = q.order("id");
         if (t === "answers") q = q.order("day").order("member");
+        if (t === "event_exceptions") q = q.order("event_id").order("day");
         if (t === "members") q = q.order("created_at").order("id");
         if (t === "weather") q = q.order("member").order("day");
         const page = must(await q.range(from, from + 999));
@@ -45,6 +46,7 @@ function real() {
     async edit(t, id, patch) { must(await sb.from(t).update(patch).eq("id", id)); },
     async del(t, eq) { let q = sb.from(t).delete(); for (const k in eq) q = q.eq(k, eq[k]); must(await q); },
     async rpc(f, a) { return must(await sb.rpc(f, a)); },
+    async ping(errand) { await sb.functions.invoke("notify", { body: { errand } }).catch(() => {}); },
     async upload(bucket, path, blob) { must(await sb.storage.from(bucket).upload(path, blob, { upsert: false, contentType: blob.type || "application/octet-stream" })); },
     async download(bucket, path) { return must(await sb.storage.from(bucket).download(path)); },
     async remove(bucket, path) { must(await sb.storage.from(bucket).remove([path])); },
@@ -55,12 +57,15 @@ function demo() {
   const now = () => new Date().toISOString(), id = () => crypto.randomUUID(), me = "u1", files = {};
   const day = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
   const next = new Date(Date.now() + 9 * 3600e3 + 864e5).toISOString().slice(0, 10);
+  const dow = new Date(day + "T00:00").getDay(), past = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const later = new Date(Date.now() + 9 * 3600e3 + 5 * 864e5).toISOString().slice(0, 10);
   const post = o => ({ mode: "all", people: [], askees: [], done: false, visible_at: now(), created_at: now(), ...o });
   const T = {
     members: [["u1","엄마","🌷","parent"],["u2","아빠","🌳","parent"],["u3","첫째","🌱","child"],["u4","둘째","🐣","child"]].map(([id,name,emoji,role]) => ({ id, name, emoji, role, birthday: id === "u4" ? "2017-01-03" : "2014-05-02" })),
     posts: [
       post({ id: "p1", author: "u4", kind: "wish", body: "이번 주말에 다 같이 눈썰매 타러 가고 싶어" }),
       post({ id: "p2", author: "u1", kind: "thanks", body: "첫째가 말없이 설거지해 줘서 정말 고마웠어 🥹" }),
+      post({ id: "p9", author: "u2", kind: "capsule", target: "u1", mode: "only", people: ["u1"], body: "(잠긴 편지)", visible_at: later + "T00:00:00+09:00" }),
       post({ id: "p3", author: "u4", kind: "question", body: "이번 생일에 뭐 갖고 싶어?", askees: ["u1"], mode: "only", people: ["u1"] }),
     ],
     replies: [{ id: "r1", post_id: "p1", author: "u2", body: "토요일 아침에 출발!", created_at: now() }],
@@ -69,26 +74,32 @@ function demo() {
     reactions: [], answers: [{ day, member: "u2", body: "아빠가 양말을 짝짝이로 신은 날" }],
     coupons: [{ id: "c1", from_member: "u3", to_member: "u1", title: "설거지 면제권", used_at: null, confirmed_at: null, created_at: now() },
               { id: "c2", from_member: "u1", to_member: "u4", title: "간식 고르기권", used_at: now(), confirmed_at: null, created_at: now() }],
-    events: [{ id: "e1", author: "u1", title: "수영 학원", day, at: "14:00", people: ["u3"], weekly: true },
-             { id: "e2", author: "u1", title: "치과", day: next, at: "16:00", people: ["u4"], weekly: false }],
+    events: [["e1","u1","수영 학원",[dow,(dow+3)%7],"14:00","15:00",["u3"]], ["e3","u1","영어 학원",[1,2,3,4,5],"16:00","17:30",["u4"]],
+             ["e4","u2","아빠 운동",[1,3,5],"07:00","08:00",["u2"]], ["e5","u1","온 가족 아침 먹기",[dow],"09:00","10:00",[]]]
+             .map(([id, author, title, days, at, end_at, people]) => ({ id, author, title, day: past, days, at, end_at, people, weekly: true, until: null }))
+             .concat({ id: "e2", author: "u1", title: "치과", day: next, at: "16:00", people: ["u4"], weekly: false }),
+    event_exceptions: [{ event_id: "e1", day, skip: false, at: "15:30", end_at: "16:30" }, { event_id: "e3", day: next, skip: true, at: null, end_at: null }],
     allowance: [{ id: "a1", child: "u3", parent: "u1", amount: 8000, reason: "미술 준비물", open: false, status: "wait", paid: 0, comment: "", created_at: now() }],
+    errands: [["r1","u1","u3","분리수거",0,null,null], ["r2","u2",null,"택배 찾아오기",-1,null,null], ["r3","u3","u1","학원비 결제",3,null,null], ["r4","u1","u4","신발 정리",null,"u4",1]]
+      .concat([["t1","u3","u1","우산 챙기기",0,null,null], ["t2","u1","u3","수학 숙제",0,null,null], ["t3","u1","u1","약 먹기",0,"u1",1], ["t4","u2","u1","관리비 확인",-1,null,null], ["t5","u3","u2","준비물 사 오기",0,null,null]])
+      .map(([id, author, target, title, n, taker, done]) => ({ must: id[0] === "t", id, author, target, title, due: n == null ? null : new Date(Date.now() + 9 * 3600e3 + n * 864e5).toISOString().slice(0, 10), taker, done_at: done ? now() : null, thanked_at: null, created_at: now() })),
     diary: [], diary_keys: [], push_subs: [],
   };
   const match = (r, eq) => Object.keys(eq).every(k => r[k] === eq[k]);
   const seen = p => p.author === me || (new Date(p.visible_at) <= new Date() && (p.mode === "all" || (p.mode === "only") === p.people.includes(me)));
-  const defaults = { posts: "author", events: "author", allowance: "child", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
+  const defaults = { posts: "author", events: "author", errands: "author", allowance: "child", replies: "author", hearts: "member", weather: "member", answers: "member", reactions: "from_member", coupons: "from_member", diary: "member", diary_keys: "member" };
   const fill = (t, row) => {
     const r = { id: id(), created_at: now(), ...row };
     if (defaults[t]) r[defaults[t]] ??= me;
     if (t === "posts") {
       r.visible_at = new Date(Date.now() + ({ hurt: 864e5, capsule: 365 * 864e5, birthday: 14 * 864e5 }[r.kind] || 0)).toISOString();
       r.mode ??= "all"; r.people ??= []; r.askees ??= [];
-      if (r.kind === "capsule") { r.mode = "only"; r.people = [r.target]; }
+      if (r.kind === "capsule") { r.mode = "only"; r.people = [r.target]; if (r.open_on) r.visible_at = new Date(Math.max(Date.now(), Date.parse(r.open_on + "T00:00:00+09:00"))).toISOString(); }
     }
     if (t === "allowance") Object.assign(r, { status: "wait", paid: 0, comment: "" });
     return r;
   };
-  const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"] };
+  const keys = { weather: ["member","day"], diary: ["member","day"], diary_keys: ["member"], answers: ["day","member"], push_subs: ["endpoint"], event_exceptions: ["event_id","day"] };
   // 예시 사진: 사진처럼 보이도록 그때그때 그린다 (화면 확인용)
   const draw = paint => {
     const c = document.createElement("canvas"); c.width = c.height = 600;
@@ -132,7 +143,7 @@ function demo() {
     },
     async add(t, row) { T[t].push(fill(t, row)); },
     async put(t, row) {
-      const r = { ...row }; r[defaults[t]] ??= me;
+      const r = { ...row }; if (defaults[t]) r[defaults[t]] ??= me;
       const i = T[t].findIndex(x => keys[t].every(k => x[k] === r[k]));
       if (i < 0) T[t].push(r); else T[t][i] = r;
     },
@@ -141,12 +152,23 @@ function demo() {
     async rpc(f, a) {
       if (f === "answer_count") return T.answers.filter(x => x.day === a.p_day).length;
       if (f === "decide_allowance") Object.assign(T.allowance.find(x => x.id === a.p_id), { status: a.p_status, comment: a.p_comment, decided_at: now(), paid: a.p_status === "ok" ? T.allowance.find(x => x.id === a.p_id).amount : a.p_status === "part" ? a.p_paid : 0 });
+      if (f === "pending_letters") return T.posts.filter(p => p.kind === "capsule" && p.target === me && new Date(p.visible_at) > new Date()).map(p => ({ id: p.id, open_day: new Date(Date.parse(p.visible_at) + 9 * 3600e3).toISOString().slice(0, 10) }));
+      if (f === "errand_act") {
+        const e = T.errands.find(x => x.id === a.p_id);
+        if (a.p_act === "accept") e.taker = me;
+        else if (a.p_act === "done") Object.assign(e, { taker: me, done_at: now() });
+        else if (a.p_act === "undo") e.done_at = null;
+        else if (a.p_act === "carry") e.due = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+        else if (a.p_act === "drop") T.errands = T.errands.filter(x => x !== e);
+        else e.thanked_at = now();
+      }
       if (f === "grant_wish") T.posts.find(p => p.id === a.p_id).done = true;
       if (f === "use_coupon") T.coupons.find(c => c.id === a.p_id).used_at = now();
       if (f === "new_recovery_code" || f === "recover_password") return "ok:ABCD-EFGH-JKMN-PQRS-TUVW-XYZ2";
       if (f === "confirm_coupon") T.coupons.find(c => c.id === a.p_id).confirmed_at = now();
       return "ok";
     },
+    async ping() {},
     async upload(b, p, blob) { files[b + "/" + p] = blob; },
     async download(b, p) { return files[b + "/" + p]; },
     async remove(b, p) { delete files[b + "/" + p]; },
