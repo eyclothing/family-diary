@@ -468,12 +468,28 @@ function mustRow(r, full) {
   return h("div", { class: "must" + (r.done_at ? " done" : "") },
     h("label", {}, box, h("span", {}, h("b", {}, r.title), r.author === r.target ? null : h("small", {}, "지정: " + who(r.author).name))),
     pointChips(r).length ? h("div", { class: "row" }, pointChips(r)) : null,
-    full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); scrollTo(0, 0); render(); }, "chip"), confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); })) : null);
+    full && r.author === me && !r.done_at ? h("div", { class: "row" }, btn("고치기", () => { editingErrand = r.id; unsaved.delete("errand:" + r.id); go("family", "errand"); }, "chip"), confirmBtn("지우기", async () => { await DB.del("errands", { id: r.id }); render(); })) : null);
 }
 const mustByPerson = (rows, full) => [...members].sort((a, b) => (b.id === me) - (a.id === me)).map(m => {
   const list = rows.filter(r => r.target === m.id);
   return list.length ? h("div", { class: "person" }, h("div", { class: "sub" }, tag(m.id) + (m.id === me ? " (나)" : "")), list.map(r => mustRow(r, full))) : null;
 });
+const hasMust = (events, k) => !!events.musts?.some(r => r.due === k);
+// 달력에서 고른 날의 꼭 할 일: 목록 + 미리 적기 (지난 날은 보기만)
+function mustDay(rows, day, full) {
+  const list = rows.filter(r => r.due === day);
+  const parts = [list.length ? mustByPerson(list, full) : h("p", { class: "muted" }, "꼭 할 일이 없어요")];
+  if (day >= today()) {
+    const title = kept(h("input", { placeholder: "예: 준비물 챙기기", maxlength: 60, "aria-label": "꼭 할 일" }), "must:" + day);
+    const to = choice([me, ...others().map(m => m.id)].map(i => [i, i === me ? "🙋 나" : tag(i)]), me);
+    parts.push(h("div", { class: "mustadd" }, title, to, btn("꼭 할 일 넣기", async () => {
+      if (!title.value.trim()) return toast("할 일을 적어 주세요.");
+      await DB.add("errands", { title: title.value.trim(), target: to.get(), due: day, must: true });
+      title.done(); toast(day === today() ? "넣었어요 ✅" : md(day) + "에 첫 화면에 나타나요 ✅"); render();
+    }, "btn ghost")));
+  }
+  return h("div", { class: "mustday" }, parts.flat());
+}
 function homeMust(rows) {
   const todays = rows.filter(r => r.due === today());
   const late = rows.filter(r => r.due === addDays(today(), -1) && !r.done_at && (r.target === me || r.author === me));
@@ -570,8 +586,10 @@ const addDays = (k, n) => { const [y, m, d] = k.split("-").map(Number); return k
 async function schedule() {
   const [events, ex] = await Promise.all([DB.list("events"), DB.list("event_exceptions").catch(() => [])]);
   for (const e of events) e.ex = new Map(ex.filter(x => x.event_id === e.id).map(x => [x.day, x]));
-  const due = (await errandList()).filter(r => !r.must && r.due && !r.done_at);
-  return events.concat(due.map(r => ({ title: "🙏 " + r.title, day: r.due, at: null, people: r.taker || r.target ? [r.taker || r.target] : [], errand: true })));
+  const rows = await errandList(), due = rows.filter(r => !r.must && r.due && !r.done_at);
+  const all = events.concat(due.map(r => ({ title: "🙏 " + r.title, day: r.due, at: null, people: r.taker || r.target ? [r.taker || r.target] : [], errand: true })));
+  all.musts = rows.filter(r => r.must);
+  return all;
 }
 const DOW = "일월화수목금토";
 const dowOf = k => new Date(k + "T00:00").getDay();
@@ -646,6 +664,7 @@ function monthGrid(events, ym, selected, onpick, mini) {
     const k = ym + "-" + pad(n);
     const b = btn(String(n), () => onpick(k), "d" + (k === selected ? " on" : ""));
     b.append(h("u", {}, going(onDay(events, k)).slice(0, 4).map(e => h("s", { style: "background:" + dot(e) }))));
+    if (hasMust(events, k)) { b.append(h("em", { class: "mk", "aria-label": "꼭 할 일 있음" }, "✓")); b.classList.add("has-must"); }
     grid.append(b);
   }
   return grid;
@@ -697,6 +716,7 @@ async function calendarView() {
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
     card("", head(md(calDay) + " (" + DOW[dowOf(calDay)] + ")"), dayList.map(e => eventRow(e)), dayList.length ? h("p", { class: "muted" }, "일정을 누르면 고치거나 그날만 바꿀 수 있어요.") : h("div", { class: "muted" }, "일정이 없어요")),
+    card("", head(md(calDay) + " ✅ 꼭 할 일"), mustDay(events.musts, calDay, true)),
     card("", head("우리 가족 루틴"), routines.length ? routines.map(e => eventRow({ ...e, on: nextOn(e) }, daysOf(e).map(d => DOW[d]).join("·"))) : h("div", { class: "muted" }, "아직 없어요. 아래에서 '매주 반복'으로 넣어 주세요.")),
     eventForm(events, old),
     soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + md(k) + " " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
@@ -714,6 +734,7 @@ function homeSchedule(events) {
     const k = addDays(monday, i), n = going(onDay(events, k)).length;
     const b = btn(DOW[dowOf(k)], () => pick(k), (k === (homeDay || t) ? "on" : "") + (k === t ? " now" : ""));
     b.append(h("b", {}, String(+k.slice(8))), h("small", {}, n ? n + "개" : "·"));
+    if (hasMust(events, k)) b.append(h("em", { class: "mk", "aria-label": "꼭 할 일 있음" }, "✓"));
     return b;
   }));
   const open = monthOpen();
@@ -724,7 +745,7 @@ function homeSchedule(events) {
     h("div", { class: "sub" }, "이번 주"), week,
     btn("이번 달 달력 " + (open ? "▴" : "▾"), () => { try { localStorage.setItem("home-month", open ? "0" : "1"); } catch {} render(); }, "link"),
     open ? monthGrid(events, t.slice(0, 7), homeDay || t, pick, true) : null,
-    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay)) : null);
+    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay), mustDay(events.musts, homeDay)) : null);
 }
 
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)

@@ -81,7 +81,7 @@ function demo() {
     event_exceptions: [{ event_id: "e1", day, skip: false, at: "15:30", end_at: "16:30" }, { event_id: "e3", day: next, skip: true, at: null, end_at: null }],
     allowance: [{ id: "a1", child: "u3", parent: "u1", amount: 8000, reason: "미술 준비물", open: false, status: "wait", paid: 0, comment: "", created_at: now() }],
     errands: [["r1","u1","u3","분리수거",0,null,null], ["r2","u2",null,"택배 찾아오기",-1,null,null], ["r3","u3","u1","학원비 결제",3,null,null], ["r4","u1","u4","신발 정리",null,"u4",1]]
-      .concat([["t1","u3","u1","우산 챙기기",0,null,null], ["t2","u1","u3","수학 숙제",0,null,null], ["t3","u1","u1","약 먹기",0,"u1",1], ["t4","u2","u1","관리비 확인",-1,null,null], ["t5","u3","u2","준비물 사 오기",0,null,null]])
+      .concat([["t1","u3","u1","우산 챙기기",0,null,null], ["t2","u1","u3","수학 숙제",0,null,null], ["t3","u1","u1","약 먹기",0,"u1",1], ["t4","u2","u1","관리비 확인",-1,null,null], ["t5","u3","u2","준비물 사 오기",0,null,null], ["t6","u1","u3","체육복 챙기기",2,null,null]])
       .map(([id, author, target, title, n, taker, done]) => ({ must: id[0] === "t", id, author, target, title, due: n == null ? null : new Date(Date.now() + 9 * 3600e3 + n * 864e5).toISOString().slice(0, 10), taker, done_at: done ? now() : null, thanked_at: null, created_at: now() })),
     points: [["u3",3,"동생 돌보기"],["u3",2,"설거지"],["u3",-2,"약속 안 지킴"],["u3",9,"시험 준비 열심히"],["u4",4,"장난감 정리"]].map(([child, delta, reason], i) => ({ id: "pt" + i, child, delta, reason, by_member: "u1", errand_id: null, created_at: new Date(Date.now() - (6 - i) * 36e5).toISOString() })).reverse(),
     point_presets: [["동생 돌보기",3],["설거지",2],["약속 안 지킴",-2]].map(([label, delta], i) => ({ id: "pp" + i, label, delta })),
