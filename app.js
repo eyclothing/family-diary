@@ -650,11 +650,11 @@ function eventSheet(e) {
       };
       const list = [...(e.ex?.values() || [])].filter(x => x.day >= today()).sort((a, b) => a.day.localeCompare(b.day));
       body.push(h("div", { class: "help" }, h("b", {}, "이 날만 다르게"), date, h("div", { class: "row" }, from, to),
-        h("div", { class: "row" }, btn("이번엔 쉼", () => save(true), "chip"), btn("시간 바꿈 저장", () => save(false), "chip"))),
+        h("div", { class: "row" }, btn("그날만 쉼", () => save(true), "chip"), btn("시간 바꿈 저장", () => save(false), "chip"))),
         ...list.map(x => h("div", { class: "who" }, h("span", {}, md(x.day) + " " + (x.skip ? "쉼" : hm(x.at) + "로 바꿈")), btn("예외 없애기", async () => { await DB.del("event_exceptions", { event_id: e.id, day: x.day }); done("예외를 없앴어요."); }, "chip"))));
     }
     body.push(h("div", { class: "row" }, btn(e.weekly ? "루틴 고치기" : "고치기", () => { close(); editing = e.id; unsaved.delete("ev:" + e.id); go("cal"); setTimeout(() => document.getElementById("ev-form")?.scrollIntoView({ block: "start" }), 300); }, "chip"),
-      confirmBtn(e.weekly ? "루틴 지우기" : "지우기", async () => { await DB.del("events", { id: e.id }); done("지웠어요."); }, e.weekly ? "모든 주가 지워져요. 한 번 더" : undefined)));
+      confirmBtn(e.weekly ? "루틴 전체 지우기" : "지우기", async () => { await DB.del("events", { id: e.id }); done("지웠어요."); }, e.weekly ? "모든 주가 지워져요. 한 번 더" : undefined)));
   }
   const box = h("div", { class: "sheet", role: "dialog" }, h("div", { class: "card" }, body, btn("닫기", close, "btn ghost")));
   box.onclick = ev => { if (ev.target === box) close(); };
@@ -728,6 +728,11 @@ async function calendarView() {
     pushButton()];
 }
 
+// 고른 날로 일정 입력 화면 열기
+function addEvent(day) {
+  editing = null; unsaved.delete("ev"); calDay = day; calMonth = day.slice(0, 7); go("cal");
+  setTimeout(() => document.getElementById("ev-form")?.scrollIntoView({ block: "start" }), 300);
+}
 // 홈의 일정 칸: 오늘 · 이번 주 · 이번 달
 let homeDay = null;
 const monthOpen = () => { try { return localStorage.getItem("home-month") === "1"; } catch { return false; } };
@@ -747,10 +752,11 @@ function homeSchedule(events) {
   return h("div", { class: "card sched" },
     h("div", { class: "who" }, h("b", {}, "📅 오늘 " + md(t) + " (" + DOW[dowOf(t)] + ")"), btn("캘린더 ›", () => go("cal"), "link")),
     now.length ? now.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "오늘은 일정이 없어요"), more(now, t),
-    h("div", { class: "sub" }, "이번 주"), week,
+    btn("＋ 오늘 일정 추가", () => addEvent(t), "chip"),
+    h("div", { class: "sub" }, "이번 주 · 날짜를 누르면 그날에 추가해요"), week,
     btn("이번 달 달력 " + (open ? "▴" : "▾"), () => { try { localStorage.setItem("home-month", open ? "0" : "1"); } catch {} render(); }, "link"),
     open ? monthGrid(events, t.slice(0, 7), homeDay || t, pick, true) : null,
-    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay), mustDay(events.musts, homeDay)) : null);
+    sel ? h("div", { class: "picked" }, h("div", { class: "sub" }, md(homeDay) + " (" + DOW[dowOf(homeDay)] + ")"), sel.length ? sel.slice(0, 5).map(e => eventRow(e)) : h("p", { class: "muted" }, "일정이 없어요"), more(sel, homeDay), btn("＋ " + md(homeDay) + " 일정 추가", () => addEvent(homeDay), "chip"), mustDay(events.musts, homeDay)) : null);
 }
 
 // 일정 알림 켜기 (아이폰은 홈 화면에 설치한 앱에서만 된다)
