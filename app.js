@@ -392,7 +392,7 @@ function requestRow(r) {
   return h("div", { class: "request" }, h("div", {}, tag(r.child), " ", h("b", {}, r.reason), " +" + r.points),
     h("div", { class: "row" }, n, btn("승인", () => decide(true), "chip"), btn("거절", () => decide(false), "chip")));
 }
-function homeRequests(reqs) {
+function requestCard(reqs) {
   const wait = isParent() ? (reqs || []).filter(r => r.status === "wait") : [];
   return wait.length ? card("sched", h("b", {}, "🙋 포인트 요청"), wait.map(requestRow)) : null;
 }
@@ -430,12 +430,14 @@ function pointSheet(p) {
   box.onclick = ev => { if (ev.target === box) close(); };
   document.body.append(box);
 }
-function homePoints(pts) {
+// 첫 화면은 달력 아래 한 줄만. 자세한 것은 포인트 화면에서
+function homePoints(pts, reqs) {
   if (!pts) return null;
   const list = isParent() ? kids() : [who(me)];
   if (!list.length) return null;
-  const el = card("sched", h("div", { class: "who" }, h("b", {}, "🌟 칭찬 포인트"), h("span", {}, isParent() ? "점수 주기 ›" : "더 보기 ›")),
-    list.map(m => { const n = balanceOf(pts, m.id); return h("div", { class: "big" }, isParent() ? tag(m.id) : "내 포인트", " ", h("b", {}, n + "점"), " = " + won(n * 100)); }));
+  const text = list.map(m => { const n = balanceOf(pts, m.id); return (isParent() ? m.name : "내 포인트") + " " + n + "점(" + won(n * 100) + ")"; }).join(" · ");
+  const wait = isParent() ? (reqs || []).filter(r => r.status === "wait").length : 0;
+  const el = h("div", { class: "card mini" }, h("span", {}, "🌟 " + text), wait ? h("b", {}, "요청 " + wait + "건") : null, h("span", { class: "muted" }, "›"));
   el.setAttribute("role", "button"); el.tabIndex = 0;
   el.onclick = () => go("family", "point");
   el.onkeydown = e => { if (e.key === "Enter") go("family", "point"); };
@@ -448,7 +450,7 @@ async function pointView() {
   const [presets, settings, money] = await Promise.all([DB.list("point_presets"), DB.list("point_settings"), DB.list("allowance")]);
   const share = !!settings[0]?.share;
   const reqs = await requestList();
-  return isParent() ? [homeRequests(reqs), ...parentPoints(pts, presets, share)] : childPoints(pts, money, share, presets, reqs);
+  return isParent() ? [requestCard(reqs), ...parentPoints(pts, presets, share)] : childPoints(pts, money, share, presets, reqs);
 }
 function parentPoints(pts, presets, share) {
   if (!kids().length) return [h("p", { class: "muted" }, "자녀가 가입하면 여기서 점수를 줄 수 있어요.")];
@@ -933,7 +935,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), letters, album, homePoints(points), homeRequests(requests), homeMust(errands.filter(r => r.must)), homeSchedule(events), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), letters, album, homeMust(errands.filter(r => r.must)), homeSchedule(events), homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
