@@ -809,8 +809,8 @@ function eventForm(events, old) {
     cur ? btn("그만두기", () => { editing = null; title.done(); render(); }, "btn ghost") : null));
 }
 // 이번 주 일정·루틴 표: 월~금 5칸 + 같은 주 토·일 한 줄. 주말에 열면 다음 주를 보여 줌
-function weekTable(events) {
-  const t = today(), off = dowOf(t) === 0 || dowOf(t) === 6, thisMon = addDays(t, -((dowOf(t) + 6) % 7));
+function weekTable(events, home) {
+  const t = today(), off = false, thisMon = addDays(t, -((dowOf(t) + 6) % 7));
   const mon = off ? addDays(thisMon, 7) : thisMon;
   const days = [0, 1, 2, 3, 4].map(i => addDays(mon, i));
   const weekend = [5, 6].map(i => addDays(mon, i));
@@ -825,10 +825,11 @@ function weekTable(events) {
     el.append(h("small", {}, time + (e.weekly ? " 🔁" : "")), h("b", {}, e.title), h("small", {}, names));
     return el;
   };
-  const ends = weekend.flatMap(k => list(k).map(e => item(e, k, true)));
-  return card("", head("📅 이번 주 일정·루틴", short(days[0]) + "~" + short(days[4])),
-    h("div", { class: "rt" }, days.map(k => h("div", { class: "col" + (k === t ? " now" : "") }, h("strong", {}, DOW[dowOf(k)], h("small", {}, String(+k.slice(8)))), list(k).map(e => item(e, k))))),
-    h("div", { class: "rtend" }, h("strong", {}, "주말 " + weekend.map(short).join("·")), ends.length ? ends : h("span", { class: "muted" }, "일정이 없어요")));
+  const col = k => h("div", { class: "col" + (k === t ? " now" : "") }, h("strong", {}, DOW[dowOf(k)], h("small", {}, short(k))), list(k).map(e => item(e, k)));
+  const c = card("", head("📅 이번 주 일정·루틴", short(days[0]) + "~" + short(weekend[1]) + (home ? " ›" : "")),
+    h("div", { class: "rt" }, [...days, ...weekend].map(col)));
+  if (home) { c.onclick = e => { if (!e.target.closest(".item")) go("cal"); }; c.classList.add("weekhome"); }
+  return c;
 }
 
 async function calendarView() {
@@ -838,7 +839,7 @@ async function calendarView() {
   const move = n => { calMonth = key(new Date(y, m - 1 + n, 1)).slice(0, 7); calDay = calMonth === today().slice(0, 7) ? today() : calMonth + "-01"; render(); };
   const dayList = onDay(events, calDay);
   const soon = members.filter(x => x.id !== me && x.birthday).map(x => { let k = today().slice(0, 4) + x.birthday.slice(4); if (k < today()) k = +k.slice(0, 4) + 1 + k.slice(4); return [k, x]; }).filter(([k]) => k <= addDays(today(), 30));
-  return [h("h1", {}, "가족 캘린더"),
+  return [h("h1", {}, "가족 캘린더"), await pushStatus(),
     h("div", { class: "row" }, members.map(x => h("span", { class: "legend", style: "color:" + color(x.id) }, "● " + x.name))),
     card("", h("div", { class: "who" }, btn("‹", () => move(-1), "chip"), h("b", {}, y + "년 " + m + "월"), btn("›", () => move(1), "chip")), monthGrid(events, calMonth, calDay, k => { calDay = k; render(); })),
     weekTable(events),
@@ -846,7 +847,7 @@ async function calendarView() {
     card("", head(md(calDay) + " ✅ 꼭 할 일"), mustDay(events.musts, calDay, true)),
     eventForm(events, old),
     soon.map(([k, x]) => card("wait", h("div", {}, "🎂 " + md(k) + " " + x.name + " 생일"), btn("롤링페이퍼 쓰기", () => { tab = "memory"; draft = { kind: "birthday", target: x.id }; scrollTo(0, 0); render(); }, "btn ghost"))),
-    pushButton()];
+    ];
 }
 
 // 고른 날로 일정 입력 화면 열기
@@ -877,6 +878,19 @@ async function notifyBar() {
   try { if (Notification.permission === "granted" && await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()) return null; } catch { return null; }
   return h("div", { class: "install" }, btn("🔔 일정 알림 켜기", () => enablePush(), "btn"),
     h("p", { class: "muted" }, "전날 저녁·당일 아침에 일정을, 채팅·부탁이 오면 알려 줘요"));
+}
+
+// 알림 상태 한 줄: 켜짐/꺼짐과 이유를 늘 보여 준다
+async function pushStatus() {
+  const line = (on, text, extra) => h("div", { class: "card mini pstat" }, h("span", {}, (on ? "🔔 알림 켜짐" : "🔕 알림 꺼짐") + " · " + text), extra || null);
+  if (DB.demo) return line(false, "서버를 연결하면 켤 수 있어요");
+  if (!("PushManager" in window) || !("serviceWorker" in navigator))
+    return line(false, isIOS ? "사파리 창에서는 켤 수 없어요. '홈 화면에 추가'한 아이콘으로 열어 주세요" : "이 브라우저에서는 켤 수 없어요. 크롬이나 삼성 인터넷으로 열어 주세요");
+  if (Notification.permission === "denied") return line(false, "허용이 거부됐어요. 기기 설정에서 이 앱의 알림을 허용해 주세요");
+  let sub = null;
+  try { sub = await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription(); } catch {}
+  if (Notification.permission === "granted" && sub) return line(true, "이 기기에서 일정·채팅 알림을 받아요");
+  return line(false, "이 기기에서 아직 안 켰어요", btn("켜기", () => enablePush(), "chip"));
 }
 
 /* ───── 홈 (한눈에 보는 요약판) ───── */
@@ -910,18 +924,8 @@ async function homeView() {
   const note = (text) => { const c = card("wait", h("div", {}, text)); c.onclick = () => go("memory"); c.setAttribute("role", "button"); c.tabIndex = 0; return c; };
   const letters = [opened.length ? note("💌 편지가 열렸어요! 눌러서 읽기") : null, (Array.isArray(pending) ? pending : []).slice(0, 2).map(l => note("💌 " + md(l.open_day) + "에 열리는 편지가 있어요 🔒"))];
 
-  // 오늘·내일 일정 + 오늘 루틴 한 줄(내일 루틴·그날만 쉬는 루틴은 뺌). 오늘 부탁한 일은 아래 부탁 칸에 있어서 뺌
-  const soon = [0, 1].flatMap(i => onDay(events, addDays(t, i)).filter(e => !e.weekly && (i || !e.errand)).map(e => eventRow(e, i ? "내일" : "오늘")));
-  const daily = going(onDay(events, t)).filter(e => e.weekly).map(e => (e.at ? hm(e.at) + " " : "") + e.title);
-  const routine = daily.length ? h("p", { class: "muted routine" }, "오늘 루틴 " + daily.join(" · ")) : null;
-  let plan;
-  if (soon.length || routine) plan = tile("📅 오늘·내일 일정", "", false, () => go("cal"), soon.slice(0, 2), soon.length > 2 ? h("p", { class: "muted" }, "그 밖에 " + (soon.length - 2) + "개") : null, routine);
-  else {
-    plan = h("div", { class: "card mini" }, h("span", { class: "muted" }, "📅 오늘·내일 일정 없음"), h("span", { class: "muted" }, "›"));
-    plan.setAttribute("role", "button"); plan.tabIndex = 0;
-    plan.onclick = () => go("cal");
-    plan.onkeydown = e => { if (e.key === "Enter") go("cal"); };
-  }
+  // 이번 주 일정표(월~일, 오늘 칸 강조). 누르면 캘린더로. 오늘 부탁한 일은 아래 부탁 칸에 있어서 표에서 뺌
+  const plan = weekTable(events, true);
 
   const talk = posts.filter(p => TALK.includes(p.kind) && arrived(p));
   const asks = talk.filter(p => p.kind === "question" && p.author !== me && waitingFor(p, replies).includes(me)).length;
@@ -952,7 +956,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), await notifyBar(), letters, album, homeMust(errands.filter(r => r.must)), plan, homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), await notifyBar(), plan, letters, album, homeMust(errands.filter(r => r.must)), homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
