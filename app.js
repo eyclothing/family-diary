@@ -858,16 +858,25 @@ function addEvent(day) {
 function pushButton() {
   if (DB.demo) return h("p", { class: "muted" }, "알림: 서버를 연결한 뒤 켤 수 있어요 (전날 저녁·당일 아침)");
   if (!("PushManager" in window) || !("serviceWorker" in navigator)) return h("p", { class: "muted" }, isIOS ? "여기서는 알림을 켤 수 없어요. 사파리로 열고 '홈 화면에 추가'한 뒤, 그 아이콘으로 들어와서 켜 주세요." : "여기서는 알림을 켤 수 없어요. 크롬이나 삼성 인터넷으로 열어서 켜 주세요.");
-  return btn("이 기기에서 일정 알림 켜기", async () => {
-    const pub = await DB.rpc("push_public_key");
-    if (!pub) return toast("알림 서버가 아직 준비 전이에요.");
-    if ((await Notification.requestPermission()) !== "granted") return toast("알림이 허용되지 않았어요.");
-    const reg = await navigator.serviceWorker.ready;
-    const raw = Uint8Array.from(atob(pub.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
-    const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw }));
-    await DB.put("push_subs", { endpoint: sub.endpoint, member: me, sub: sub.toJSON() });
-    toast("알림을 켰어요");
-  }, "btn ghost");
+  return btn("이 기기에서 일정 알림 켜기", async () => { await enablePush(); }, "btn ghost");
+}
+async function enablePush() {
+  const pub = await DB.rpc("push_public_key");
+  if (!pub) return toast("알림 서버가 아직 준비 전이에요.");
+  if ((await Notification.requestPermission()) !== "granted") return toast("알림이 허용되지 않았어요. 기기 설정에서 이 앱의 알림을 켜 주세요.");
+  const reg = await navigator.serviceWorker.ready;
+  const raw = Uint8Array.from(atob(pub.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+  const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: raw }));
+  await DB.put("push_subs", { endpoint: sub.endpoint, member: me, sub: sub.toJSON() });
+  toast("알림을 켰어요");
+  render();
+}
+// 첫 화면 위쪽 알림 안내: 아직 안 켠 기기에서만 보인다 (아이폰 사파리는 홈 화면 추가 안내가 먼저)
+async function notifyBar() {
+  if (DB.demo || inApp || !("PushManager" in window) || !("serviceWorker" in navigator)) return null;
+  try { if (Notification.permission === "granted" && await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()) return null; } catch { return null; }
+  return h("div", { class: "install" }, btn("🔔 일정 알림 켜기", () => enablePush(), "btn"),
+    h("p", { class: "muted" }, "전날 저녁·당일 아침에 일정을, 채팅·부탁이 오면 알려 줘요"));
 }
 
 /* ───── 홈 (한눈에 보는 요약판) ───── */
@@ -943,7 +952,7 @@ async function homeView() {
     next ? h("div", {}, next[1].name + " 생일 ", h("b", { class: "d" }, dday ? "D-" + dday : "오늘! 🎉")) : h("p", { class: "muted" }, "타임캡슐·롤링페이퍼"));
 
   return [h("div", { class: "top" }, h("h1", {}, "우리 가족"), btn("✏️ 남기기", () => go("family", "thanks"), "btn")),
-    installBar(), letters, album, homeMust(errands.filter(r => r.must)), plan, homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
+    installBar(), await notifyBar(), letters, album, homeMust(errands.filter(r => r.must)), plan, homePoints(points, requests), homeErrands(errands.filter(r => !r.must)), news, h("div", { class: "halves" }, question, weather, allowance, memory)];
 }
 
 const back = title => h("div", { class: "top" }, btn("‹ 홈", () => go("home"), "chip"), h("h1", {}, title));
